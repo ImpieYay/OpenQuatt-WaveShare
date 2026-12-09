@@ -15,6 +15,8 @@ inline constexpr int kMaintainOvershootDemandCap = 8;
 // An armed RECOVERY entry stays armed while the error is within one supply sensor step of the
 // threshold, so sensor flicker does not restart the confirm time.
 inline constexpr float kRecoveryArmHysteresisC = 0.125f;
+inline constexpr int kRecoveryArmDemandMin = 8;
+inline constexpr int kRecoveryArmDemandHysteresis = 1;
 // Supply overshoot above target that stops heating even while the room asks for heat.
 inline constexpr float kMaintainHardOvershootC = 2.0f;
 // Confirmation time for the low-load release and the hard overshoot stop.
@@ -70,6 +72,7 @@ enum RecoveryEntry : uint8_t {
   RECOVERY_ENTRY_NONE = 0,
   RECOVERY_ENTRY_CONFIRMED = 1,
   RECOVERY_ENTRY_BYPASS = 2,
+  RECOVERY_ENTRY_START = 3,
 };
 
 enum StopReason : uint8_t {
@@ -419,14 +422,19 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
     demand = std::max(1, demand);
     const float supply_error_c = in.supply_target_c - in.supply_c;
     int regime = out.next.regime_code;
-    if (regime != 1 && regime != 2) regime = supply_error_c >= tuning.recovery_enter_c ? 1 : 2;
+    if (regime != 1 && regime != 2) {
+      regime = supply_error_c >= tuning.recovery_enter_c ? 1 : 2;
+      if (regime == 1) out.recovery_entry = RECOVERY_ENTRY_START;
+    }
     // A single level that cannot quite hold the target lets the supply sag just past recovery_enter_c.
     // Entering RECOVERY on that brief dip ramps fast, overshoots and drops back to the lowest level,
     // which loops every few minutes. Require the error to persist unless it is clearly large.
     const bool armed = out.next.recovery_arm_ms != 0;
     const float arm_threshold_c = tuning.recovery_enter_c - (armed ? kRecoveryArmHysteresisC : 0.0f);
+    const int arm_demand_min = kRecoveryArmDemandMin - (armed ? kRecoveryArmDemandHysteresis : 0);
     const bool recovery_wanted = regime == 2 && !in.oil_return_mask_active && supply_error_c >= arm_threshold_c &&
-                                 demand >= 8 && (!room_valid || in.room_c <= in.room_setpoint_c + tuning.trim_start_c);
+                                 demand >= arm_demand_min &&
+                                 (!room_valid || in.room_c <= in.room_setpoint_c + tuning.trim_start_c);
     if (regime == 1 && supply_error_c <= tuning.recovery_exit_c) {
       regime = 2;
     } else if (recovery_wanted) {

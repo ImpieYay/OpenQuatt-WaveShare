@@ -457,6 +457,30 @@ void test_recovery_entry_needs_persistent_error() {
   in.now_ms = stable.recovery_confirm_ms;
   assert(decide_demand(in, stable, state).next.regime_code == 1);
 
+  // A one-step PID dip keeps the arm; a larger dip drops it. Not armed, one step short does not arm.
+  in.now_ms = 1000U;
+  in.supply_c = in.supply_target_c - 1.07f;
+  state = decide_demand(in, stable, active(2)).next;
+  assert(state.recovery_arm_ms == 1000U);
+  in.pid_output = static_cast<float>(kRecoveryArmDemandMin - kRecoveryArmDemandHysteresis) / in.demand_max;
+  in.now_ms = 11000U;
+  const auto pid_dip = decide_demand(in, stable, state);
+  assert(pid_dip.demand == kRecoveryArmDemandMin - kRecoveryArmDemandHysteresis);
+  assert(pid_dip.next.regime_code == 2 && pid_dip.next.recovery_arm_ms == 1000U);
+  assert(decide_demand(in, stable, active(2)).next.recovery_arm_ms == 0U);
+  in.pid_output = static_cast<float>(kRecoveryArmDemandMin - kRecoveryArmDemandHysteresis - 1) / in.demand_max;
+  in.now_ms = 21000U;
+  assert(decide_demand(in, stable, pid_dip.next).next.recovery_arm_ms == 0U);
+  in.pid_output = 1.0f;
+
+  // A start with a large error goes straight to RECOVERY and reports it; a small error starts in MAINTAIN.
+  in.supply_c = in.supply_target_c - stable.recovery_enter_c;
+  const auto started = decide_demand(in, stable, active(0));
+  assert(started.next.regime_code == 1 && started.recovery_entry == RECOVERY_ENTRY_START);
+  in.supply_c = in.supply_target_c - 0.5f;
+  const auto started_low = decide_demand(in, stable, active(0));
+  assert(started_low.next.regime_code == 2 && started_low.recovery_entry == RECOVERY_ENTRY_NONE);
+
   // Leaving the heat request clears the timer.
   in.now_ms = 1000U;
   state = decide_demand(in, stable, active(2)).next;
