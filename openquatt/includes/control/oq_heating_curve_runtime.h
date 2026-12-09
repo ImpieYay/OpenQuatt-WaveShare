@@ -752,7 +752,9 @@ class Runtime {
     }
     if (demand.recovery_entry != oq_curve::RECOVERY_ENTRY_NONE)
       ESP_LOGI("quatt.heatcurve", "RECOVERY entered: %s",
-               demand.recovery_entry == oq_curve::RECOVERY_ENTRY_BYPASS ? "large supply error" : "error confirmed");
+               demand.recovery_entry == oq_curve::RECOVERY_ENTRY_START    ? "start with large supply error"
+               : demand.recovery_entry == oq_curve::RECOVERY_ENTRY_BYPASS ? "large supply error"
+                                                                          : "error confirmed");
     if (demand.next.heat_request_active != previous.heat_request_active) {
       const char* reason = demand.next.heat_request_active
                                ? (demand.restart_reason == oq_curve::RESTART_SETPOINT_RAISE ? "setpoint raise"
