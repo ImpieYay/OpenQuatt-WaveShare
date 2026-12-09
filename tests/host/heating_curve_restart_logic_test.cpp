@@ -96,6 +96,83 @@ void test_invalid_inputs_fail_closed() {
   invalid_max.demand_max = 0;
   assert(!decide_demand(invalid_max, tuning(), active()).valid);
 }
+// An invalid reading stops heating without a stop rule, but the off-time lock still starts there.
+void test_invalid_input_starts_off_lock() {
+  const auto t = tuning();
+  auto in = input();
+  in.room_data_fresh = true;
+  in.room_c = 20.0f;
+  in.supply_c = NAN;
+  in.now_ms = 50000U;
+  auto out = decide_demand(in, t, active(2));
+  assert(!out.valid && !out.next.heat_request_active && out.next.off_since_ms == 50000U);
+  // While stopped, an earlier stop time is kept.
+  in.now_ms = 60000U;
+  out = decide_demand(in, t, out.next);
+  assert(out.next.off_since_ms == 50000U);
+  // The reading returns at once, far below target with a cold room: no restart before the lock ends.
+  in.supply_c = in.supply_target_c - 1.7f;
+  in.now_ms = 70000U;
+  out = decide_demand(in, t, out.next);
+  assert(!out.next.heat_request_active && out.next.restart_inhibit_active);
+  in.now_ms = 50000U + t.off_reentry_min_ms;
+  out = decide_demand(in, t, out.next);
+  assert(out.next.heat_request_active && out.restart_reason == RESTART_ROOM_DEMAND);
+  // The runtime's reset path uses the same rule.
+  auto lock = off_lock_after_invalid_input(true, {}, false, 0);
+  assert(lock.off_since_ms == UINT32_MAX && lock.runout == RUNOUT_NONE);
+  lock = off_lock_after_invalid_input(false, {1234U, RUNOUT_NONE}, true, 99999U);
+  assert(lock.off_since_ms == 1234U && lock.runout == RUNOUT_NONE);
+  lock = off_lock_after_invalid_input(false, {0, RUNOUT_NONE}, false, 99999U);
+  assert(lock.off_since_ms == 0);
+}
+// A glitch while the compressor keeps running resumes the request without a compressor cycle; a
+// glitch that outlasts the compressor locks from the compressor stop.
+void test_invalid_input_runout() {
+  const auto t = tuning();
+  auto in = input();
+  in.room_data_fresh = true;
+  in.room_c = 20.5f;  // at setpoint: no room or water restart condition
+  in.compressor_active = true;
+  in.supply_c = NAN;
+  in.now_ms = 50000U;
+  auto out = decide_demand(in, t, active(2));
+  assert(!out.next.heat_request_active && out.next.runout == RUNOUT_AFTER_INPUT_STOP);
+  in.supply_c = in.supply_target_c;
+  in.now_ms = 60000U;
+  out = decide_demand(in, t, out.next);
+  assert(out.valid && out.next.heat_request_active && out.restart_reason == RESTART_INPUT_RECOVERED);
+  assert(out.next.off_since_ms == 0 && out.next.runout == RUNOUT_NONE && !out.next.restart_inhibit_active);
+  // A glitch in MAINTAIN keeps MAINTAIN: a large error after the resume needs a fresh RECOVERY arm.
+  in.supply_c = NAN;
+  in.now_ms = 61000U;
+  out = decide_demand(in, t, active(2));
+  assert(out.next.regime_code == 2 && out.next.recovery_arm_ms == 0);
+  in.supply_c = in.supply_target_c - (t.recovery_enter_c + 0.2f);
+  in.now_ms = 62000U;
+  out = decide_demand(in, t, out.next);
+  assert(out.restart_reason == RESTART_INPUT_RECOVERED && out.next.regime_code == 2);
+  assert(out.recovery_entry == RECOVERY_ENTRY_NONE && out.next.recovery_arm_ms == 62000U);
+  assert(regime_after_invalid_input({0, RUNOUT_NONE}, 1) == 0);
+  // The input stays invalid until after the compressor stopped at 300 s.
+  in.supply_c = NAN;
+  in.now_ms = 70000U;
+  out = decide_demand(in, t, active(2));
+  for (uint32_t now = 80000U; now <= 400000U; now += 10000U) {
+    in.now_ms = now;
+    in.compressor_active = now <= 300000U;
+    out = decide_demand(in, t, out.next);
+  }
+  assert(out.next.off_since_ms == 300000U && out.next.runout == RUNOUT_NONE);
+  in.supply_c = in.supply_target_c - 1.7f;
+  in.room_c = 20.0f;
+  in.now_ms = 410000U;
+  out = decide_demand(in, t, out.next);
+  assert(!out.next.heat_request_active && out.next.restart_inhibit_active);
+  in.now_ms = 300000U + t.off_reentry_min_ms;
+  out = decide_demand(in, t, out.next);
+  assert(out.next.heat_request_active && out.restart_reason == RESTART_ROOM_DEMAND);
+}
 void test_stop_confirmation_and_rollover() {
   auto in = input();
   in.pid_output = 0.05f;
@@ -550,6 +627,8 @@ int main() {
   test_capped_demand_rundown();
   test_oil_return_hold_and_rollover();
   test_invalid_inputs_fail_closed();
+  test_invalid_input_starts_off_lock();
+  test_invalid_input_runout();
   test_stop_confirmation_and_rollover();
   test_restart_lock_and_regimes();
   test_maintain_floor_keeps_running_while_room_wants_heat();

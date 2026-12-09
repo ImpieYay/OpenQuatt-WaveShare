@@ -212,7 +212,14 @@ class Runtime {
     const float target_c = this->effective_supply_target(id(oq_supply_target_temp).state);
     const float supply_c = id(oq_system_supply_temp).state;
     if (!std::isfinite(target_c) || !std::isfinite(supply_c)) {
+      const auto lock = oq_curve::off_lock_after_invalid_input(id(oq_curve_heat_request_active),
+                                                               {id(oq_curve_off_since_ms), this->runout_},
+                                                               curve_compressor_active_(), now_ms);
+      const int regime_code = oq_curve::regime_after_invalid_input(lock, id(oq_curve_regime_code));
       this->reset_control_();
+      id(oq_curve_off_since_ms) = lock.off_since_ms;
+      this->runout_ = lock.runout;
+      id(oq_curve_regime_code) = regime_code;
       this->stop_snapshot_ = {};
       this->stop_snapshot_.captured_ms = now_ms;
       this->stop_snapshot_.reason = esphome::openquatt_decision_log::REASON_HEATING_INPUT_INVALID;
@@ -766,9 +773,10 @@ class Runtime {
                                                                           : "error confirmed");
     if (demand.next.heat_request_active != previous.heat_request_active) {
       const char* reason = demand.next.heat_request_active
-                               ? (demand.restart_reason == oq_curve::RESTART_SETPOINT_RAISE ? "setpoint raise"
-                                  : demand.restart_reason == oq_curve::RESTART_ROOM_DEMAND  ? "room demand"
-                                                                                            : "restart band reached")
+                               ? (demand.restart_reason == oq_curve::RESTART_SETPOINT_RAISE    ? "setpoint raise"
+                                  : demand.restart_reason == oq_curve::RESTART_INPUT_RECOVERED ? "input valid again"
+                                  : demand.restart_reason == oq_curve::RESTART_ROOM_DEMAND     ? "room demand"
+                                                                                               : "restart band reached")
                                : (demand.stop_reason == oq_curve::STOP_LOW_LOAD         ? "low-load release"
                                   : demand.stop_reason == oq_curve::STOP_HARD_OVERSHOOT ? "hard overshoot stop"
                                                                                         : "normal stop");

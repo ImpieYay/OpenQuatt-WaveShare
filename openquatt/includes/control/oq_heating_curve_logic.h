@@ -59,6 +59,7 @@ enum RestartReason : uint8_t {
   RESTART_WATER_BAND = 1,
   RESTART_ROOM_DEMAND = 2,
   RESTART_SETPOINT_RAISE = 3,
+  RESTART_INPUT_RECOVERED = 4,
 };
 
 // What the off-time lock waits for after a stop while a compressor still runs on.
@@ -66,6 +67,9 @@ enum Runout : uint8_t {
   RUNOUT_NONE = 0,
   // A stop rule ended the heat request; the lock counts from the last compressor stop.
   RUNOUT_AFTER_STOP = 1,
+  // Invalid input ended the heat request; if the input recovers before the compressor stops,
+  // the request resumes without a compressor cycle.
+  RUNOUT_AFTER_INPUT_STOP = 2,
 };
 
 struct RestartDecision {
@@ -361,6 +365,24 @@ inline OffLockState track_runout(OffLockState state, bool compressor_active, uin
   return state;
 }
 
+// Invalid input stops heating without a stop rule. The off-time lock still starts at that stop, so a
+// glitch cannot hand the heat over to the peer unit right after it.
+inline OffLockState off_lock_after_invalid_input(bool heat_request_active, OffLockState state, bool compressor_active,
+                                                 uint32_t now_ms) {
+  if (heat_request_active) {
+    state.off_since_ms = timestamp_ms(now_ms);
+    state.runout = compressor_active ? RUNOUT_AFTER_INPUT_STOP : RUNOUT_NONE;
+    return state;
+  }
+  return track_runout(state, compressor_active, now_ms);
+}
+
+// While the compressor runs through an invalid-input stop, the regime is kept so a resume continues
+// where it was. The RECOVERY arm restarts: the error was not measured during the glitch.
+inline int regime_after_invalid_input(const OffLockState& lock, int regime_code) {
+  return lock.runout == RUNOUT_AFTER_INPUT_STOP ? regime_code : 0;
+}
+
 inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileTuning& requested_tuning,
                                     const DemandState& state) {
   DemandDecision out;
@@ -373,6 +395,11 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
   tuning_valid = tuning_valid && isfinite(requested_tuning.recovery_bypass_extra_c);
   if (in.demand_max <= 0 || !isfinite(in.pid_output) || !isfinite(in.supply_target_c) || !isfinite(in.supply_c) ||
       !tuning_valid) {
+    const auto lock = off_lock_after_invalid_input(state.heat_request_active, {state.off_since_ms, state.runout},
+                                                   in.compressor_active, in.now_ms);
+    out.next.off_since_ms = lock.off_since_ms;
+    out.next.runout = lock.runout;
+    out.next.regime_code = regime_after_invalid_input(lock, state.regime_code);
     return out;
   }
 
@@ -438,6 +465,13 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
     out.next.restart_blocked_by_room = restart.blocked_by_room;
     out.restart_reason = restart.reason;
     if (restart.restart) out.next.heat_request_active = true;
+    if (out.next.runout == RUNOUT_AFTER_INPUT_STOP) {
+      // The input recovered while the compressor still runs: no compressor cycle happened.
+      out.next.restart_inhibit_active = false;
+      out.next.restart_blocked_by_room = false;
+      out.restart_reason = RESTART_INPUT_RECOVERED;
+      out.next.heat_request_active = true;
+    }
     if (out.next.heat_request_active) {
       out.next.off_since_ms = 0;
       out.next.runout = RUNOUT_NONE;

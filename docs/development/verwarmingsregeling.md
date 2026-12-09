@@ -183,7 +183,11 @@ is input voor supervisory, geen directe ketel- of HP-write.
    komt geen tweede kamertrim.
 3. De ESPHome PID vergelijkt doel en geselecteerde systeemaanvoer. `Kp` reageert
    direct, `Ki` verwerkt langdurige afwijking en `Kd` de verandering. Ongeldige
-   proceswaarde/doelwaarde leidt tot nulvraag en reset van de integrator.
+   proceswaarde/doelwaarde leidt tot nulvraag en reset van de integrator. Stopt
+   daarmee een lopende warmtevraag, dan start ook de herstartblokkade van stap 4.
+   Wordt de meting weer geldig terwijl de compressor nog draait, dan hervat de
+   warmtevraag direct in dezelfde fase: er is dan geen compressorstop geweest.
+   Een `RECOVERY`-instap vraagt daarna wel een nieuwe bevestiging.
 4. De demandlogica bepaalt warmte-intentie, fase en herstartvrijgave. `HEAT`,
    `COAST` en `OFF` zijn geen Control Modes; `RECOVERY` en `MAINTAIN` beschrijven
    het fijnere regelgedrag. Rond het doel hoeft de vraag niet direct nul te worden:
