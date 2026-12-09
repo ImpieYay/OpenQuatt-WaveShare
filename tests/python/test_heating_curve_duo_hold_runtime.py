@@ -86,6 +86,7 @@ struct Harness {
 };
 void reset_globals() {
   oq_control_mode_code=2;
+  oq_curve_recovery_arm_ms=0;
   oq_request::reset_dual_hold_state(oq_dual_hp_enabled, oq_dual_hp_enable_hold_elapsed_accum_min,
       oq_dual_hp_disable_hold_elapsed_accum_min, oq_dual_hp_emergency_hold_elapsed_accum_min);
 }
@@ -167,6 +168,16 @@ void recovery_latches_without_waiting_for_the_normal_enable_hold() {
   assert(h.tick(64000));
   assert(!h.tick(124000)); // the normal Duo off hold still applies
   oq_dual_hp_enable_hold_min.state=1;
+}
+void maintain_does_not_stage_the_peer_while_recovery_is_confirming() {
+  reset_globals(); Harness h;
+  oq_curve_recovery_arm_ms=1000;  // MAINTAIN is timing a RECOVERY entry: demand is uncapped.
+  for (uint32_t t=1000; t<=181000; t+=5000) assert(!h.tick(t));
+  assert(oq_dual_hp_enable_hold_elapsed_accum_min == 0.0f);
+  oq_curve_recovery_arm_ms=0;  // Timer cleared: the regular route and its enable hold apply again.
+  assert(!h.tick(182000));
+  assert(!h.tick(241999));
+  assert(h.tick(242000));
 }
 void simultaneous_defrost_still_retains_duo() {
   reset_globals(); Harness h;
@@ -356,6 +367,7 @@ int main() {
   lost_conditions_restart_the_normal_holds();
   recovery_needs_extra_power_and_demand_drop_resets_the_hold();
   recovery_latches_without_waiting_for_the_normal_enable_hold();
+  maintain_does_not_stage_the_peer_while_recovery_is_confirming();
   simultaneous_defrost_still_retains_duo();
   short_defrost_does_not_stage_a_second_pump();
   recovery_waits_for_the_owner_and_respects_the_demand_cap();
