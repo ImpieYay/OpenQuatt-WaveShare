@@ -278,6 +278,61 @@ void test_off_lock_holds_restart_after_stop() {
   const auto out = decide_demand(in, t, off);
   assert(out.next.heat_request_active && out.restart_reason == RESTART_ROOM_DEMAND);
 }
+// After a confirmed stop the unit runs on for its minimum runtime. The off-time lock counts from
+// the compressor stop, so the peer unit cannot start right after the run-on ends.
+void test_off_lock_counts_from_compressor_stop() {
+  const auto t = tuning();
+  auto in = input();
+  in.room_data_fresh = true;
+  in.room_c = 20.0f;
+  in.pid_output = 0.8f;
+  in.supply_c = in.supply_target_c - 1.7f;
+  in.compressor_active = true;
+  DemandState off{false, 0, 1000U, false, false, 0, 0, RUNOUT_AFTER_STOP};
+  const uint32_t last_run_tick_ms = 291000U;  // the compressor stops 5 min after the stop decision
+  for (uint32_t now = 1000U; now < last_run_tick_ms + t.off_reentry_min_ms; now += 10000U) {
+    in.now_ms = now;
+    in.compressor_active = now <= last_run_tick_ms;
+    const auto out = decide_demand(in, t, off);
+    assert(!out.next.heat_request_active && out.next.restart_inhibit_active);
+    off = out.next;
+  }
+  assert(off.off_since_ms == last_run_tick_ms && off.runout == RUNOUT_NONE);
+  in.now_ms = last_run_tick_ms + t.off_reentry_min_ms;
+  const auto out = decide_demand(in, t, off);
+  assert(out.next.heat_request_active && out.restart_reason == RESTART_ROOM_DEMAND);
+  // Without a known stop (e.g. after a control reset) a running compressor does not slide the lock.
+  in.compressor_active = true;
+  in.now_ms = 5000000U;
+  auto reset = decide_demand(in, t, DemandState{false, 0, 0, false, false, 0});
+  assert(reset.next.heat_request_active && reset.restart_reason == RESTART_ROOM_DEMAND);
+  in.room_c = 20.5f;
+  in.supply_c = in.supply_target_c;
+  reset = decide_demand(in, t, DemandState{false, 0, 0, false, false, 0});
+  assert(!reset.next.heat_request_active && reset.next.off_since_ms == 5000000U);
+  in.room_c = 20.0f;
+  in.now_ms = 5000000U + t.off_reentry_min_ms;
+  reset = decide_demand(in, t, reset.next);
+  assert(reset.next.heat_request_active && reset.restart_reason == RESTART_ROOM_DEMAND);
+}
+// A confirmed stop with a running compressor marks the run-on; without one the lock starts at once.
+void test_stop_marks_runout() {
+  const auto t = tuning();
+  auto in = input();
+  in.pid_output = 0.05f;
+  in.supply_c = 36.0f;
+  in.compressor_active = true;
+  auto out = decide_demand(in, t, active());
+  in.now_ms = 1000U + t.off_confirm_ms;
+  out = decide_demand(in, t, out.next);
+  assert(!out.next.heat_request_active && out.next.runout == RUNOUT_AFTER_STOP);
+  in.compressor_active = false;
+  in.now_ms = 1000U;
+  out = decide_demand(in, t, active());
+  in.now_ms = 1000U + t.off_confirm_ms;
+  out = decide_demand(in, t, out.next);
+  assert(!out.next.heat_request_active && out.next.runout == RUNOUT_NONE);
+}
 // The low-load release stops at the room resume edge; room demand restarts only a gap below it,
 // so one thermostat step cannot flip between stop and restart.
 void test_room_restart_gap() {
@@ -500,6 +555,8 @@ int main() {
   test_maintain_floor_keeps_running_while_room_wants_heat();
   test_hard_overshoot_stops_with_cold_room();
   test_off_lock_holds_restart_after_stop();
+  test_off_lock_counts_from_compressor_stop();
+  test_stop_marks_runout();
   test_room_restart_gap();
   test_setpoint_raise_skips_off_lock();
   test_maintain_caps();

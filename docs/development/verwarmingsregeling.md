@@ -193,6 +193,12 @@ is input voor supervisory, geen directe ketel- of HP-write.
    (aanvoer ≥ doel + 2 K, ook met koude kamer, na 90 s bevestiging). Na elke stop
    geldt de profielgebonden herstartblokkade, ook voor kamervraag en diepe
    onderschrijding; alleen een verse setpointverhoging gaat er direct doorheen.
+   Draait een compressor na de stop nog door (bijvoorbeeld om zijn
+   minimumlooptijd af te maken), dan telt de blokkade vanaf het moment dat de
+   laatste compressor stopt. Een warmteondersteuningsrun voor een externe unit
+   telt daarbij niet mee. Na een strategiereset (profiel- of modewissel) telt de
+   blokkade vanaf de reset. Een setpointverhoging terwijl een compressor nog
+   doordraait, telt niet als verse verhoging.
    Kamervraag herstart pas 0,1 K onder het hervatpunt, zodat één thermostaatstap
    niet tussen stop en herstart wisselt.
 5. De dispatcher kiest frequentietoegestane levels met het actuele

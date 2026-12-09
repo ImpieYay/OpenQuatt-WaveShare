@@ -80,12 +80,9 @@ class Runtime {
                                    id(oq_curve_restart_inhibit_active),
                                    id(oq_curve_restart_blocked_by_room),
                                    id(oq_curve_regime_code),
-                                   id(oq_curve_recovery_arm_ms)};
-    const bool compressor_active = id(hp1_last_applied_level) > 0
-#if OQ_TOPOLOGY_DUO
-                                   || id(hp2_last_applied_level) > 0
-#endif
-        ;
+                                   id(oq_curve_recovery_arm_ms),
+                                   this->runout_};
+    const bool compressor_active = compressor_active_();
     const auto intent =
         oq_heat_intent_runtime::evaluate(now_ms, compressor_active, tuning.room_resume_heat_c, 0,
                                          ot_room_temperature_fresh, ot_room_setpoint_fresh, this->intent_state_);
@@ -101,7 +98,7 @@ class Runtime {
     }
     const auto demand = oq_curve::decide_demand(
         {now_ms, pid_output, target_c, supply_c, room_c, room_setpoint_c, room_data_fresh, oil_return.mask_active,
-         applied_total, demand_max_f, duo_running, intent.next.setpoint_raise_active},
+         applied_total, demand_max_f, duo_running, intent.next.setpoint_raise_active, curve_compressor_active_()},
         tuning, previous);
     namespace stop = esphome::openquatt_decision_log::heating_stop;
     if (stop::begin_capture(this->stop_snapshot_, now_ms,
@@ -146,6 +143,7 @@ class Runtime {
     id(oq_curve_restart_blocked_by_room) = demand.next.restart_blocked_by_room;
     id(oq_curve_regime_code) = demand.next.regime_code;
     id(oq_curve_recovery_arm_ms) = demand.next.recovery_arm_ms;
+    this->runout_ = demand.next.runout;
     id(oq_demand_curve) = demand.demand;
     if (!previous.heat_request_active && demand.next.heat_request_active &&
         intent.reason == oq_heat_intent::SETPOINT_RAISE)
@@ -694,7 +692,18 @@ class Runtime {
         id(oq_curve_control_profile).has_state() ? id(oq_curve_control_profile).current_option() : std::string());
   }
   static bool working_mode_heating_(float mode) { return std::isfinite(mode) && std::lround(mode) == 2; }
+  static bool compressor_active_() {
+    return id(hp1_last_applied_level) > 0
+#if OQ_TOPOLOGY_DUO
+           || id(hp2_last_applied_level) > 0
+#endif
+        ;
+  }
+  // A heating-support run for an external unit keeps a compressor on outside the curve request; it
+  // must not hold the curve's off-time lock.
+  static bool curve_compressor_active_() { return compressor_active_() && !id(oq_heating_external_support_run); }
   void reset_control_() {
+    this->runout_ = oq_curve::RUNOUT_NONE;
     this->last_pid_output_ = NAN;
     this->intent_state_ = {};
     this->setpoint_started_request_ = false;
@@ -772,6 +781,7 @@ class Runtime {
   float last_pid_output_{NAN};
   oq_heat_intent::State intent_state_;
   bool setpoint_started_request_{false};
+  uint8_t runout_{oq_curve::RUNOUT_NONE};
   bool maintain_floor_active_{false};
   bool dispatch_snapshot_initialized_{false};
   bool last_dispatch_demand_{false};
