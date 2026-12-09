@@ -19,5 +19,13 @@ class HeatingCurveDemandContractTest(unittest.TestCase):
         self.assertIn("const bool hard_stop = demand.stop_reason == oq_curve::STOP_HARD_OVERSHOOT;", RUNTIME)
         self.assertIn("stop_snapshot.room_stop_c = room_data_fresh && !hard_stop", RUNTIME)
         self.assertIn(": hard_stop ? oq_curve::hard_overshoot_delta_c(stop_delta_c)", RUNTIME)
+    def test_compressor_state_reaches_demand_logic(self) -> None:
+        # A heating-support run for an external unit must not hold the curve's off-time lock.
+        self.assertIn("intent.next.setpoint_raise_active, curve_compressor_active_()}", RUNTIME)
+        self.assertIn("return compressor_active_() && !id(oq_heating_external_support_run);", RUNTIME)
+        self.assertIn("this->runout_ = demand.next.runout;", RUNTIME)
+        # A control reset forgets the run-on, so a running compressor does not slide the lock afterwards.
+        reset = RUNTIME[RUNTIME.index("void reset_control_() {"):]
+        self.assertIn("this->runout_ = oq_curve::RUNOUT_NONE;", reset[:reset.index("\n  }")])
 if __name__ == "__main__":
     unittest.main()

@@ -61,6 +61,13 @@ enum RestartReason : uint8_t {
   RESTART_SETPOINT_RAISE = 3,
 };
 
+// What the off-time lock waits for after a stop while a compressor still runs on.
+enum Runout : uint8_t {
+  RUNOUT_NONE = 0,
+  // A stop rule ended the heat request; the lock counts from the last compressor stop.
+  RUNOUT_AFTER_STOP = 1,
+};
+
 struct RestartDecision {
   bool restart = false;
   bool blocked_by_room = false;
@@ -93,6 +100,7 @@ struct DemandState {
   bool restart_blocked_by_room = false;
   int regime_code = 0;
   uint32_t recovery_arm_ms = 0;
+  uint8_t runout = RUNOUT_NONE;
 };
 struct DemandInput {
   uint32_t now_ms = 0;
@@ -105,6 +113,8 @@ struct DemandInput {
   bool duo_running = false;
   // A fresh thermostat setpoint raise (heat intent) while no compressor runs.
   bool setpoint_raise = false;
+  // A unit has an applied level > 0 for the curve, e.g. its minimum runtime after a stop.
+  bool compressor_active = false;
 };
 struct DemandDecision {
   DemandState next;
@@ -333,6 +343,24 @@ inline bool elapsed_window_active(uint32_t now_ms, uint32_t started_ms, uint32_t
   return started_ms != 0 && duration_ms > 0 && static_cast<uint32_t>(now_ms - started_ms) < duration_ms;
 }
 
+struct OffLockState {
+  uint32_t off_since_ms = 0;
+  uint8_t runout = RUNOUT_NONE;
+};
+
+// After a stop a unit runs on until its minimum runtime ends, so the off-time lock counts from the
+// last compressor stop, not from the stop decision. Only a known stop slides the lock; after a
+// control reset a running compressor does not extend it.
+inline OffLockState track_runout(OffLockState state, bool compressor_active, uint32_t now_ms) {
+  if (state.runout == RUNOUT_NONE) return state;
+  if (compressor_active) {
+    state.off_since_ms = timestamp_ms(now_ms);
+  } else {
+    state.runout = RUNOUT_NONE;
+  }
+  return state;
+}
+
 inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileTuning& requested_tuning,
                                     const DemandState& state) {
   DemandDecision out;
@@ -387,6 +415,7 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
         out.next.heat_request_active = false;
         out.next.stop_arm_ms = 0;
         out.next.off_since_ms = timestamp_ms(in.now_ms);
+        out.next.runout = in.compressor_active ? RUNOUT_AFTER_STOP : RUNOUT_NONE;
         out.stop_reason = low_load_stop ? STOP_LOW_LOAD : hard_stop ? STOP_HARD_OVERSHOOT : STOP_NORMAL;
       }
     } else {
@@ -394,6 +423,9 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
     }
   } else {
     out.next.stop_arm_ms = 0;
+    const auto lock = track_runout({out.next.off_since_ms, out.next.runout}, in.compressor_active, in.now_ms);
+    out.next.off_since_ms = lock.off_since_ms;
+    out.next.runout = lock.runout;
     const bool off_age_known = out.next.off_since_ms != 0;
     if (!off_age_known) out.next.off_since_ms = timestamp_ms(in.now_ms);
     const bool below_restart_band = in.supply_c <= in.supply_target_c - tuning.restart_delta_c;
@@ -405,9 +437,10 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
     out.next.restart_inhibit_active = restart.blocked_by_off_lock;
     out.next.restart_blocked_by_room = restart.blocked_by_room;
     out.restart_reason = restart.reason;
-    if (restart.restart) {
-      out.next.heat_request_active = true;
+    if (restart.restart) out.next.heat_request_active = true;
+    if (out.next.heat_request_active) {
       out.next.off_since_ms = 0;
+      out.next.runout = RUNOUT_NONE;
     }
   }
 
