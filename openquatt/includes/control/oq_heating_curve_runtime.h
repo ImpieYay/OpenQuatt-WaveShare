@@ -97,29 +97,34 @@ class Runtime {
       previous.regime_code = 0;
       this->setpoint_started_request_ = false;
     }
-    const auto demand =
-        oq_curve::decide_demand({now_ms, pid_output, target_c, supply_c, room_c, room_setpoint_c, room_data_fresh,
-                                 oil_return.mask_active, applied_total, demand_max_f, duo_running},
-                                tuning, previous);
+    const auto demand = oq_curve::decide_demand(
+        {now_ms, pid_output, target_c, supply_c, room_c, room_setpoint_c, room_data_fresh, oil_return.mask_active,
+         applied_total, demand_max_f, duo_running, intent.next.setpoint_raise_active},
+        tuning, previous);
     namespace stop = esphome::openquatt_decision_log::heating_stop;
     if (stop::begin_capture(this->stop_snapshot_, now_ms,
                             stop::curve_demand_reason(demand.valid, static_cast<uint8_t>(demand.stop_reason)),
                             !demand.next.heat_request_active)) {
       auto& stop_snapshot = this->stop_snapshot_;
       stop_snapshot.room_c = room_data_fresh ? stop::encode(room_c, 100.0f) : stop::UNKNOWN_VALUE;
-      stop_snapshot.room_stop_c = room_data_fresh
+      // A hard overshoot stop has no room condition.
+      const bool hard_stop = demand.stop_reason == oq_curve::STOP_HARD_OVERSHOOT;
+      stop_snapshot.room_stop_c = room_data_fresh && !hard_stop
                                       ? stop::encode(room_setpoint_c + (demand.stop_reason == oq_curve::STOP_LOW_LOAD
                                                                             ? -tuning.room_resume_heat_c
                                                                             : tuning.room_overheat_off_c),
                                                      100.0f)
                                       : stop::UNKNOWN_VALUE;
       stop_snapshot.room_restart_c =
-          room_data_fresh ? stop::encode(room_setpoint_c - tuning.room_resume_heat_c, 100.0f) : stop::UNKNOWN_VALUE;
+          room_data_fresh
+              ? stop::encode(oq_curve::room_restart_edge_c(room_setpoint_c, tuning.room_resume_heat_c), 100.0f)
+              : stop::UNKNOWN_VALUE;
       stop_snapshot.supply_c = stop::encode(supply_c, 100.0f);
+      const float stop_delta_c = std::max(tuning.stop_delta_c, tuning.start_delta_c + 0.10f);
       stop_snapshot.supply_stop_c =
-          demand.valid ? stop::encode(target_c + (demand.stop_reason == oq_curve::STOP_LOW_LOAD
-                                                      ? 0.25f
-                                                      : std::max(tuning.stop_delta_c, tuning.start_delta_c + 0.10f)),
+          demand.valid ? stop::encode(target_c + (demand.stop_reason == oq_curve::STOP_LOW_LOAD ? 0.25f
+                                                  : hard_stop ? oq_curve::hard_overshoot_delta_c(stop_delta_c)
+                                                              : stop_delta_c),
                                       100.0f)
                        : stop::UNKNOWN_VALUE;
       stop_snapshot.supply_restart_c =
@@ -129,6 +134,7 @@ class Runtime {
     id(oq_curve_oil_return_hold_until_ms) = oil_return.hold_until_ms;
     if (demand.valid)
       this->log_demand_transition_(now_ms, room_c, room_setpoint_c, oil_return.mask_active, tuning, previous, demand);
+    this->maintain_floor_active_ = oq_curve::maintain_floor_holds(demand, pid_output, demand_max_f);
     id(oq_curve_demand_continuous) = demand.demand_continuous;
     id(oq_curve_demand_pre_guardrail) = demand.demand_pre_guardrail;
     id(oq_curve_heat_request_active) = demand.next.heat_request_active;
@@ -247,6 +253,9 @@ class Runtime {
     const int control_mode = id(oq_control_mode_code);
     if (control_mode != 2 && control_mode != 3) return true;
     if (!id(oq_curve_heat_request_active)) return true;
+    // Anti-windup: while the MAINTAIN floor holds the unit above the PID request, a negative
+    // integral only delays the response when the house later needs more heat.
+    if (this->maintain_floor_active_ && id(oq_heating_curve_pid).get_integral_term() < 0.0f) return true;
     if (!std::isfinite(this->effective_supply_target(id(oq_supply_target_temp).state)) ||
         !std::isfinite(id(oq_system_supply_temp).state))
       return true;
@@ -735,10 +744,13 @@ class Runtime {
         ESP_LOGI("quatt.heatcurve", "Warm-room restart block cleared");
     }
     if (demand.next.heat_request_active != previous.heat_request_active) {
-      const char* reason =
-          demand.next.heat_request_active
-              ? (demand.restart_reason == oq_curve::RESTART_ROOM_DEMAND ? "room demand" : "restart band reached")
-              : (demand.stop_reason == oq_curve::STOP_LOW_LOAD ? "low-load release" : "normal stop");
+      const char* reason = demand.next.heat_request_active
+                               ? (demand.restart_reason == oq_curve::RESTART_SETPOINT_RAISE ? "setpoint raise"
+                                  : demand.restart_reason == oq_curve::RESTART_ROOM_DEMAND  ? "room demand"
+                                                                                            : "restart band reached")
+                               : (demand.stop_reason == oq_curve::STOP_LOW_LOAD         ? "low-load release"
+                                  : demand.stop_reason == oq_curve::STOP_HARD_OVERSHOOT ? "hard overshoot stop"
+                                                                                        : "normal stop");
       ESP_LOGI("quatt.heatcurve", "Heat request %s: %s", demand.next.heat_request_active ? "resumed" : "stopped",
                reason);
     }
@@ -748,6 +760,7 @@ class Runtime {
   float last_pid_output_{NAN};
   oq_heat_intent::State intent_state_;
   bool setpoint_started_request_{false};
+  bool maintain_floor_active_{false};
   bool dispatch_snapshot_initialized_{false};
   bool last_dispatch_demand_{false};
   bool last_hp1_available_{false};

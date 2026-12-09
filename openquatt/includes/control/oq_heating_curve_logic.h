@@ -12,6 +12,13 @@
 namespace oq_curve {
 
 inline constexpr int kMaintainOvershootDemandCap = 8;
+// Supply overshoot above target that stops heating even while the room asks for heat.
+inline constexpr float kMaintainHardOvershootC = 2.0f;
+// Confirmation time for the low-load release and the hard overshoot stop.
+inline constexpr uint32_t kFastStopConfirmMs = 90000UL;
+// Extra room drop below the resume edge before room demand restarts heating. The low-load release
+// stops at the resume edge, so without a gap one thermostat step would flip between stop and restart.
+inline constexpr float kRoomRestartGapC = 0.10f;
 
 struct ControlProfileTuning {
   float start_delta_c = 0.45f;
@@ -21,7 +28,6 @@ struct ControlProfileTuning {
   float room_overheat_off_c = 0.30f;
   float room_resume_heat_c = 0.05f;
   float restart_delta_c = 0.80f;
-  float restart_bypass_extra_c = 0.45f;
   uint32_t off_reentry_min_ms = 480000UL;
   float recovery_enter_c = 0.75f;
   float recovery_exit_c = 0.25f;
@@ -43,6 +49,7 @@ enum RestartReason : uint8_t {
   RESTART_NONE = 0,
   RESTART_WATER_BAND = 1,
   RESTART_ROOM_DEMAND = 2,
+  RESTART_SETPOINT_RAISE = 3,
 };
 
 struct RestartDecision {
@@ -56,6 +63,7 @@ enum StopReason : uint8_t {
   STOP_NONE = 0,
   STOP_NORMAL = 1,
   STOP_LOW_LOAD = 2,
+  STOP_HARD_OVERSHOOT = 3,
 };
 struct OilReturnDecision {
   uint32_t hold_until_ms = 0;
@@ -78,6 +86,8 @@ struct DemandInput {
   int applied_total_level = 0;
   int demand_max = 0;
   bool duo_running = false;
+  // A fresh thermostat setpoint raise (heat intent) while no compressor runs.
+  bool setpoint_raise = false;
 };
 struct DemandDecision {
   DemandState next;
@@ -131,7 +141,6 @@ inline ControlProfileTuning control_profile(const std::string& profile_option) {
     tuning.room_overheat_off_c = 0.20f;
     tuning.room_resume_heat_c = 0.03f;
     tuning.restart_delta_c = 0.60f;
-    tuning.restart_bypass_extra_c = 0.35f;
     tuning.off_reentry_min_ms = 300000UL;
     tuning.recovery_enter_c = 0.55f;
     tuning.recovery_exit_c = 0.15f;
@@ -153,7 +162,6 @@ inline ControlProfileTuning control_profile(const std::string& profile_option) {
     tuning.room_overheat_off_c = 0.35f;
     tuning.room_resume_heat_c = 0.08f;
     tuning.restart_delta_c = 1.00f;
-    tuning.restart_bypass_extra_c = 0.55f;
     tuning.off_reentry_min_ms = 600000UL;
     tuning.recovery_enter_c = 1.00f;
     tuning.recovery_exit_c = 0.35f;
@@ -174,13 +182,34 @@ inline ControlProfileTuning control_profile(const std::string& profile_option) {
   return tuning;
 }
 
-inline RestartDecision evaluate_restart(bool below_restart_band, bool deep_undershoot_restart, bool off_lock_active,
-                                        bool room_data_fresh, float room_c, float room_sp_c, float room_overheat_off_c,
-                                        float room_resume_heat_c) {
+inline float room_restart_edge_c(float room_sp_c, float room_resume_heat_c) {
+  return room_sp_c - room_resume_heat_c - kRoomRestartGapC;
+}
+
+// Supply overshoot above target that stops heating regardless of the room.
+inline float hard_overshoot_delta_c(float stop_delta_c) {
+  return std::max(kMaintainHardOvershootC, stop_delta_c + 0.5f);
+}
+
+// The off-time lock holds every restart except a fresh setpoint raise. Right after a stop the supply
+// sensor reads return water within a minute, so a supply undershoot or a room below setpoint is no
+// reason to restart early.
+inline RestartDecision evaluate_restart(bool below_restart_band, bool off_lock_active, bool room_data_fresh,
+                                        float room_c, float room_sp_c, float room_overheat_off_c,
+                                        float room_resume_heat_c, bool setpoint_raise = false) {
   RestartDecision decision;
   const bool room_values_valid = room_data_fresh && isfinite(room_c) && isfinite(room_sp_c);
-  const bool room_requests_heat = room_values_valid && room_c <= (room_sp_c - room_resume_heat_c);
+  const bool room_requests_heat = room_values_valid && room_c <= room_restart_edge_c(room_sp_c, room_resume_heat_c);
   if (room_requests_heat) {
+    if (setpoint_raise) {
+      decision.restart = true;
+      decision.reason = RESTART_SETPOINT_RAISE;
+      return decision;
+    }
+    if (off_lock_active) {
+      decision.blocked_by_off_lock = true;
+      return decision;
+    }
     decision.restart = true;
     decision.reason = RESTART_ROOM_DEMAND;
     return decision;
@@ -194,7 +223,7 @@ inline RestartDecision evaluate_restart(bool below_restart_band, bool deep_under
     return decision;
   }
 
-  if (off_lock_active && !deep_undershoot_restart) {
+  if (off_lock_active) {
     decision.blocked_by_off_lock = true;
     return decision;
   }
@@ -285,10 +314,10 @@ inline bool elapsed_window_active(uint32_t now_ms, uint32_t started_ms, uint32_t
 inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileTuning& requested_tuning,
                                     const DemandState& state) {
   DemandDecision out;
-  const float tuning_values[] = {
-      requested_tuning.start_delta_c,      requested_tuning.stop_delta_c,    requested_tuning.room_overheat_off_c,
-      requested_tuning.room_resume_heat_c, requested_tuning.restart_delta_c, requested_tuning.restart_bypass_extra_c,
-      requested_tuning.recovery_enter_c,   requested_tuning.recovery_exit_c, requested_tuning.trim_start_c};
+  const float tuning_values[] = {requested_tuning.start_delta_c,       requested_tuning.stop_delta_c,
+                                 requested_tuning.room_overheat_off_c, requested_tuning.room_resume_heat_c,
+                                 requested_tuning.restart_delta_c,     requested_tuning.recovery_enter_c,
+                                 requested_tuning.recovery_exit_c,     requested_tuning.trim_start_c};
   bool tuning_valid = true;
   for (float value : tuning_values) tuning_valid = tuning_valid && isfinite(value);
   if (in.demand_max <= 0 || !isfinite(in.pid_output) || !isfinite(in.supply_target_c) || !isfinite(in.supply_c) ||
@@ -299,7 +328,6 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
   ControlProfileTuning tuning = requested_tuning;
   tuning.stop_delta_c = std::max(tuning.stop_delta_c, tuning.start_delta_c + 0.10f);
   tuning.restart_delta_c = std::max(tuning.restart_delta_c, tuning.start_delta_c + 0.05f);
-  tuning.restart_bypass_extra_c = std::max(tuning.restart_bypass_extra_c, 0.20f);
   tuning.off_pid_max_f = std::max(0, std::min(in.demand_max, tuning.off_pid_max_f));
 
   float demand_continuous = in.pid_output <= 0.0f   ? 0.0f
@@ -312,7 +340,10 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
 
   const bool room_valid = in.room_data_fresh && isfinite(in.room_c) && isfinite(in.room_setpoint_c);
   const bool room_warm_for_off = room_valid && in.room_c >= in.room_setpoint_c + tuning.room_overheat_off_c;
-  const bool room_allows_off = !room_valid || room_warm_for_off;
+  // MAINTAIN keeps a running unit at its floor while the room still wants heat (see the demand
+  // floor below), so a cold room cannot hold the stop forever: far above target it stops anyway.
+  const bool hard_overshoot = in.supply_c >= in.supply_target_c + hard_overshoot_delta_c(tuning.stop_delta_c);
+  const bool room_allows_off = !room_valid || room_warm_for_off || hard_overshoot;
   const bool normal_stop = !in.oil_return_mask_active && in.supply_c >= in.supply_target_c + tuning.stop_delta_c &&
                            demand <= tuning.off_pid_max_f && room_allows_off;
   const bool low_load_stop = !in.oil_return_mask_active && state.heat_request_active && state.regime_code == 2 &&
@@ -322,15 +353,18 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
 
   if (out.next.heat_request_active) {
     if (normal_stop || low_load_stop) {
-      const uint32_t confirm_ms =
-          low_load_stop ? std::min<uint32_t>(tuning.off_confirm_ms, 90000UL) : tuning.off_confirm_ms;
+      // Far above target the unit only runs at its floor, so confirm the stop quickly.
+      const bool hard_stop = normal_stop && hard_overshoot && !low_load_stop;
+      const uint32_t confirm_ms = low_load_stop || hard_stop
+                                      ? std::min<uint32_t>(tuning.off_confirm_ms, kFastStopConfirmMs)
+                                      : tuning.off_confirm_ms;
       if (out.next.stop_arm_ms == 0) {
         out.next.stop_arm_ms = timestamp_ms(in.now_ms);
       } else if (static_cast<uint32_t>(in.now_ms - out.next.stop_arm_ms) >= confirm_ms) {
         out.next.heat_request_active = false;
         out.next.stop_arm_ms = 0;
         out.next.off_since_ms = timestamp_ms(in.now_ms);
-        out.stop_reason = low_load_stop ? STOP_LOW_LOAD : STOP_NORMAL;
+        out.stop_reason = low_load_stop ? STOP_LOW_LOAD : hard_stop ? STOP_HARD_OVERSHOOT : STOP_NORMAL;
       }
     } else {
       out.next.stop_arm_ms = 0;
@@ -340,12 +374,11 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
     const bool off_age_known = out.next.off_since_ms != 0;
     if (!off_age_known) out.next.off_since_ms = timestamp_ms(in.now_ms);
     const bool below_restart_band = in.supply_c <= in.supply_target_c - tuning.restart_delta_c;
-    const bool deep_undershoot =
-        in.supply_c <= in.supply_target_c - (tuning.restart_delta_c + tuning.restart_bypass_extra_c);
     const bool off_lock_active = off_age_known && tuning.off_reentry_min_ms > 0 &&
                                  static_cast<uint32_t>(in.now_ms - out.next.off_since_ms) < tuning.off_reentry_min_ms;
-    const auto restart = evaluate_restart(below_restart_band, deep_undershoot, off_lock_active, room_valid, in.room_c,
-                                          in.room_setpoint_c, tuning.room_overheat_off_c, tuning.room_resume_heat_c);
+    const auto restart =
+        evaluate_restart(below_restart_band, off_lock_active, room_valid, in.room_c, in.room_setpoint_c,
+                         tuning.room_overheat_off_c, tuning.room_resume_heat_c, in.setpoint_raise);
     out.next.restart_inhibit_active = restart.blocked_by_off_lock;
     out.next.restart_blocked_by_room = restart.blocked_by_room;
     out.restart_reason = restart.reason;
@@ -391,12 +424,23 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
     }
   }
 
+  // While the heat request stays active, MAINTAIN keeps at least the lowest demand step. A PID
+  // output at zero would otherwise idle the dispatch; the unit then stops when its minimum runtime
+  // ends without a confirmed stop, so the off-time lock never starts and heat returns at once,
+  // on the peer unit in a Duo. Stops go through the stop rules above instead.
   out.demand_continuous = !out.next.heat_request_active ? 0.0f
-                          : out.next.regime_code == 1   ? std::max(demand_continuous, static_cast<float>(demand))
-                                                        : std::min(demand_continuous, static_cast<float>(demand));
+                          : out.next.regime_code == 1
+                              ? std::max(demand_continuous, static_cast<float>(demand))
+                              : std::min(std::max(demand_continuous, 1.0f), static_cast<float>(demand));
   out.demand = demand;
   out.valid = true;
   return out;
+}
+
+// True while the MAINTAIN floor keeps the request above what the PID asks for.
+inline bool maintain_floor_holds(const DemandDecision& decision, float pid_output, int demand_max) {
+  return decision.valid && decision.next.heat_request_active && decision.next.regime_code == 2 && demand_max > 0 &&
+         isfinite(pid_output) && pid_output * static_cast<float>(demand_max) < 1.0f;
 }
 
 inline void reset_control_state(float& demand_continuous, int& demand_curve, int& demand_pre_guardrail,

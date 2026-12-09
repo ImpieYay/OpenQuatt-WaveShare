@@ -68,6 +68,7 @@ int main() {
   assert(curve_demand_reason(true, 0) == 0);
   assert(curve_demand_reason(true, 1) == REASON_CURVE_WATER_STOP);
   assert(curve_demand_reason(true, 2) == REASON_CURVE_LOW_LOAD);
+  assert(curve_demand_reason(true, 3) == REASON_CURVE_WATER_STOP);
   assert(curve_demand_reason(false, 0) == REASON_HEATING_INPUT_INVALID);
   for (uint8_t reason : {8, 9, 10, 11}) {
     input.dispatch_reason = reason;

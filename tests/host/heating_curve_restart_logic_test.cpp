@@ -12,24 +12,27 @@ DemandState active(int regime = 2) { return {true, 0, 0, false, false, regime}; 
 
 void test_restart_matrix() {
   struct Case {
-    bool below, deep, locked, fresh;
+    bool below, locked, fresh;
     float room;
     bool restart, room_block, lock_block;
     RestartReason reason;
   };
   const Case cases[] = {
-      {true, false, false, true, 23.4f, false, true, false, RESTART_NONE},
-      {true, true, true, true, 23.4f, false, true, false, RESTART_NONE},
-      {false, false, true, true, 20.0f, true, false, false, RESTART_ROOM_DEMAND},
-      {true, false, false, false, 23.4f, true, false, false, RESTART_WATER_BAND},
-      {true, false, true, false, 19.0f, false, false, true, RESTART_NONE},
-      {true, true, true, true, 20.5f, true, false, false, RESTART_WATER_BAND},
-      {false, false, false, true, 23.4f, false, false, false, RESTART_NONE},
-      {true, false, false, true, NAN, true, false, false, RESTART_WATER_BAND},
-      {true, false, false, true, INFINITY, true, false, false, RESTART_WATER_BAND},
+      {true, false, true, 23.4f, false, true, false, RESTART_NONE},
+      {true, true, true, 23.4f, false, true, false, RESTART_NONE},
+      // The off-time lock also holds a room-demand restart and a deep supply undershoot.
+      {false, true, true, 20.0f, false, false, true, RESTART_NONE},
+      {false, false, true, 20.0f, true, false, false, RESTART_ROOM_DEMAND},
+      {true, false, false, 23.4f, true, false, false, RESTART_WATER_BAND},
+      {true, true, false, 19.0f, false, false, true, RESTART_NONE},
+      {true, true, true, 20.5f, false, false, true, RESTART_NONE},
+      {true, false, true, 20.5f, true, false, false, RESTART_WATER_BAND},
+      {false, false, true, 23.4f, false, false, false, RESTART_NONE},
+      {true, false, true, NAN, true, false, false, RESTART_WATER_BAND},
+      {true, false, true, INFINITY, true, false, false, RESTART_WATER_BAND},
   };
   for (const auto& test : cases) {
-    const auto out = evaluate_restart(test.below, test.deep, test.locked, test.fresh, test.room, 20.5f, 0.3f, 0.05f);
+    const auto out = evaluate_restart(test.below, test.locked, test.fresh, test.room, 20.5f, 0.3f, 0.05f);
     assert(out.restart == test.restart && out.blocked_by_room == test.room_block &&
            out.blocked_by_off_lock == test.lock_block && out.reason == test.reason);
   }
@@ -169,6 +172,150 @@ void test_restart_lock_and_regimes() {
   in.room_c = 21.0f;
   assert(decide_demand(in, tuning(), active(2)).next.regime_code == 2);
 }
+// Duo at mild weather: one unit at level 1 sits just above the supply target while the room
+// is below its setpoint. A zero PID output must not idle the dispatch (the unit would stop at
+// the end of its minimum runtime without a confirmed stop and the peer would start at once).
+void test_maintain_floor_keeps_running_while_room_wants_heat() {
+  auto in = input();
+  in.room_data_fresh = true;
+  in.room_c = 20.0f;  // setpoint 20.5
+  in.supply_c = in.supply_target_c + 0.6f;
+  for (float pid : {0.0f, -0.4f}) {
+    in.pid_output = pid;
+    auto state = active(2);
+    for (uint32_t t = 1000U; t <= 3601000U; t += 10000U) {
+      in.now_ms = t;
+      const auto out = decide_demand(in, tuning(), state);
+      assert(out.valid && out.next.heat_request_active && out.demand == 1 && near(out.demand_continuous, 1.0f));
+      // The runtime resets a negative PID integral while the floor holds (anti-windup).
+      assert(maintain_floor_holds(out, pid, in.demand_max));
+      state = out.next;
+    }
+  }
+  // RECOVERY still follows the PID upwards.
+  in.pid_output = 0.5f;
+  in.supply_c = in.supply_target_c - 1.0f;
+  const auto recovery = decide_demand(in, tuning(), active(1));
+  assert(recovery.next.regime_code == 1 && recovery.demand_continuous >= 10.0f);
+  assert(!maintain_floor_holds(recovery, in.pid_output, in.demand_max));
+  // MAINTAIN with a PID request of at least one step is not held by the floor.
+  in.supply_c = in.supply_target_c - 0.1f;
+  in.pid_output = 0.05f;
+  const auto requested = decide_demand(in, tuning(), active(2));
+  assert(requested.next.regime_code == 2 && !maintain_floor_holds(requested, in.pid_output, in.demand_max));
+  in.pid_output = 0.04f;
+  assert(maintain_floor_holds(decide_demand(in, tuning(), active(2)), in.pid_output, in.demand_max));
+  assert(!maintain_floor_holds(decide_demand(in, tuning(), active(2)), NAN, in.demand_max));
+}
+void test_hard_overshoot_stops_with_cold_room() {
+  auto in = input();
+  in.room_data_fresh = true;
+  in.room_c = 19.0f;
+  in.pid_output = 0.0f;
+  in.supply_c = in.supply_target_c + 1.95f;
+  auto out = decide_demand(in, tuning(), active(2));
+  assert(out.next.heat_request_active && out.next.stop_arm_ms == 0);
+  in.supply_c = in.supply_target_c + 2.0f;
+  out = decide_demand(in, tuning(), active(2));
+  assert(out.next.heat_request_active && out.next.stop_arm_ms == 1000U);
+  // Far above target the stop confirms as fast as the low-load release.
+  in.now_ms = 90999U;
+  assert(decide_demand(in, tuning(), out.next).next.heat_request_active);
+  in.now_ms = 91000U;
+  out = decide_demand(in, tuning(), out.next);
+  assert(!out.next.heat_request_active && out.stop_reason == STOP_HARD_OVERSHOOT && out.next.off_since_ms == 91000U);
+  // A stop armed below the hard threshold confirms at once when the supply passes it.
+  in.room_c = 21.0f;      // warm room: ordinary stop
+  in.pid_output = 0.05f;  // one demand step: not a low-load release
+  in.supply_c = in.supply_target_c + 1.0f;
+  in.now_ms = 1000U;
+  out = decide_demand(in, tuning(), active(2));
+  assert(out.next.stop_arm_ms == 1000U);
+  in.now_ms = 91000U;
+  assert(decide_demand(in, tuning(), out.next).next.heat_request_active);
+  in.supply_c = in.supply_target_c + 2.0f;
+  assert(decide_demand(in, tuning(), out.next).stop_reason == STOP_HARD_OVERSHOOT);
+  in.room_c = 19.0f;
+  in.pid_output = 0.0f;
+  // A stop band wider than 1.5 K keeps the hard stop 0.5 K above it.
+  auto wide = tuning();
+  wide.stop_delta_c = 1.8f;
+  in.now_ms = 1000U;
+  in.supply_c = in.supply_target_c + 2.25f;
+  assert(decide_demand(in, wide, active(2)).next.stop_arm_ms == 0);
+  in.supply_c = in.supply_target_c + 2.35f;
+  assert(decide_demand(in, wide, active(2)).next.stop_arm_ms == 1000U);
+}
+// After a confirmed stop the supply sensor falls to the return temperature within a minute and
+// the room is still below setpoint. Neither may restart heating before the off-time lock ends.
+void test_off_lock_holds_restart_after_stop() {
+  const auto t = tuning();
+  auto in = input();
+  in.room_data_fresh = true;
+  in.room_c = 20.0f;
+  in.pid_output = 0.8f;
+  in.supply_c = in.supply_target_c - 1.7f;
+  DemandState off{false, 0, 1000U, false, false, 0};
+  for (uint32_t now = 1000U; now < 1000U + t.off_reentry_min_ms; now += 10000U) {
+    in.now_ms = now;
+    const auto out = decide_demand(in, t, off);
+    assert(!out.next.heat_request_active && out.next.restart_inhibit_active && out.demand == 0 &&
+           out.demand_continuous == 0.0f);
+    off = out.next;
+  }
+  in.now_ms = 1000U + t.off_reentry_min_ms;
+  const auto out = decide_demand(in, t, off);
+  assert(out.next.heat_request_active && out.restart_reason == RESTART_ROOM_DEMAND);
+}
+// The low-load release stops at the room resume edge; room demand restarts only a gap below it,
+// so one thermostat step cannot flip between stop and restart.
+void test_room_restart_gap() {
+  const auto t = tuning();  // setpoint 20.5, resume 0.05: release at 20.45, restart at 20.35
+  assert(near(room_restart_edge_c(20.5f, t.room_resume_heat_c), 20.35f));
+  auto in = input();
+  in.room_data_fresh = true;
+  in.room_c = 20.45f;
+  in.pid_output = 0.0f;
+  in.supply_c = in.supply_target_c + 0.3f;
+  auto out = decide_demand(in, t, active(2));
+  assert(out.next.stop_arm_ms == 1000U);
+  in.now_ms = 91000U;
+  out = decide_demand(in, t, out.next);
+  assert(!out.next.heat_request_active && out.stop_reason == STOP_LOW_LOAD);
+  in.supply_c = in.supply_target_c;  // above the restart band
+  DemandState off{false, 0, 0, false, false, 0};
+  for (float room : {20.45f, 20.4f, 20.36f}) {
+    in.room_c = room;
+    assert(!decide_demand(in, t, off).next.heat_request_active);
+  }
+  in.room_c = 20.35f;
+  out = decide_demand(in, t, off);
+  assert(out.next.heat_request_active && out.restart_reason == RESTART_ROOM_DEMAND);
+}
+// A fresh thermostat setpoint raise is a deliberate request and skips the off-time lock.
+void test_setpoint_raise_skips_off_lock() {
+  const auto t = tuning();
+  auto in = input();
+  in.room_data_fresh = true;
+  in.room_c = 20.0f;
+  in.room_setpoint_c = 20.5f;
+  in.supply_c = in.supply_target_c - 0.2f;
+  in.now_ms = 61000U;
+  const DemandState off{false, 0, 1000U, false, false, 0};
+  auto out = decide_demand(in, t, off);
+  assert(!out.next.heat_request_active && out.next.restart_inhibit_active);
+  in.setpoint_raise = true;
+  out = decide_demand(in, t, off);
+  assert(out.next.heat_request_active && out.restart_reason == RESTART_SETPOINT_RAISE);
+  // The raise must still leave the room below the restart edge.
+  in.room_c = 20.4f;
+  out = decide_demand(in, t, off);
+  assert(!out.next.heat_request_active && out.restart_reason == RESTART_NONE);
+  // Stale room data never restarts on a raise.
+  in.room_c = 20.0f;
+  in.room_data_fresh = false;
+  assert(!decide_demand(in, t, off).next.heat_request_active);
+}
 void test_maintain_caps() {
   struct Case {
     float error_c;
@@ -239,6 +386,11 @@ int main() {
   test_invalid_inputs_fail_closed();
   test_stop_confirmation_and_rollover();
   test_restart_lock_and_regimes();
+  test_maintain_floor_keeps_running_while_room_wants_heat();
+  test_hard_overshoot_stops_with_cold_room();
+  test_off_lock_holds_restart_after_stop();
+  test_room_restart_gap();
+  test_setpoint_raise_skips_off_lock();
   test_maintain_caps();
   test_outside_filter_target_and_cadence_rollover();
   return 0;
