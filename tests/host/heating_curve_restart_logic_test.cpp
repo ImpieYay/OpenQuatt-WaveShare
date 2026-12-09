@@ -41,10 +41,10 @@ void test_reset_and_power_cap() {
   float continuous = 12.0f;
   int demand = 8, pre = 7, regime = 2;
   bool heat = true, inhibit = true, room_block = true;
-  uint32_t arm = 100, off = 200;
-  reset_control_state(continuous, demand, pre, heat, arm, off, inhibit, room_block, regime);
+  uint32_t arm = 100, off = 200, recovery_arm = 300;
+  reset_control_state(continuous, demand, pre, heat, arm, off, inhibit, room_block, regime, recovery_arm);
   assert(isnan(continuous) && demand == 0 && pre == 0 && !heat && arm == 0 && off == 0 && !inhibit && !room_block &&
-         regime == 0);
+         regime == 0 && recovery_arm == 0);
   const float capped = power_capped_demand_u(18.0f, 8, 20);
   assert(capped == 0.4f && lroundf(capped * 10.0f) == 4);
   assert(phase_target_power_w(true, capped, 10000.0f, 18000.0f) == 4000.0f);
@@ -163,14 +163,25 @@ void test_restart_lock_and_regimes() {
   assert(out.next.regime_code == 2 && out.demand == 3);
   in.supply_c = 34.0f;
   in.pid_output = 0.5f;
+  // MAINTAIN -> RECOVERY waits for the confirm time (see test_recovery_entry_needs_persistent_error).
   out = decide_demand(in, tuning(), active(2));
-  assert(out.next.regime_code == 1);
+  assert(out.next.regime_code == 2 && out.next.recovery_arm_ms == in.now_ms);
+  auto armed = out.next;
+  in.now_ms += tuning().recovery_confirm_ms;
+  out = decide_demand(in, tuning(), armed);
+  assert(out.next.regime_code == 1 && out.recovery_entry == RECOVERY_ENTRY_CONFIRMED);
+  // Oil return and a warm room block a confirmed entry and drop the arm.
   in.oil_return_mask_active = true;
+  out = decide_demand(in, tuning(), armed);
+  assert(out.next.regime_code == 2 && out.next.recovery_arm_ms == 0U);
+  in.supply_c = in.supply_target_c - (tuning().recovery_enter_c + tuning().recovery_bypass_extra_c);
   assert(decide_demand(in, tuning(), active(2)).next.regime_code == 2);
+  in.supply_c = 34.0f;
   in.oil_return_mask_active = false;
   in.room_data_fresh = true;
   in.room_c = 21.0f;
-  assert(decide_demand(in, tuning(), active(2)).next.regime_code == 2);
+  out = decide_demand(in, tuning(), armed);
+  assert(out.next.regime_code == 2 && out.next.recovery_arm_ms == 0U);
 }
 // Duo at mild weather: one unit at level 1 sits just above the supply target while the room
 // is below its setpoint. A zero PID output must not idle the dispatch (the unit would stop at
@@ -377,6 +388,82 @@ void test_outside_filter_target_and_cadence_rollover() {
   assert(elapsed_window_active(1000U, UINT32_MAX - 1000U, 3000U));
   assert(!elapsed_window_active(2000U, UINT32_MAX - 1000U, 3000U));
 }
+void test_recovery_entry_needs_persistent_error() {
+  // Stable profile, one level just short of the target: the supply sags to 1.07 K below target.
+  const auto stable = control_profile("Stable");
+  auto in = input();
+  in.pid_output = 1.0f;
+  in.supply_c = in.supply_target_c - 1.07f;
+  auto state = active(2);
+  for (uint32_t t = 1000U; t < 1000U + stable.recovery_confirm_ms; t += 10000U) {
+    in.now_ms = t;
+    const auto out = decide_demand(in, stable, state);
+    assert(out.next.regime_code == 2 && out.next.recovery_arm_ms == 1000U);
+    state = out.next;
+  }
+  in.now_ms = 1000U + stable.recovery_confirm_ms;
+  const auto entered = decide_demand(in, stable, state);
+  assert(entered.next.regime_code == 1 && entered.next.recovery_arm_ms == 0U);
+
+  // A brief dip resets the confirm timer.
+  in.now_ms = 1000U;
+  state = decide_demand(in, stable, active(2)).next;
+  assert(state.recovery_arm_ms == 1000U);
+  in.now_ms = 61000U;
+  in.supply_c = in.supply_target_c - 0.6f;
+  state = decide_demand(in, stable, state).next;
+  assert(state.regime_code == 2 && state.recovery_arm_ms == 0U);
+  in.now_ms = 121000U;
+  in.supply_c = in.supply_target_c - 1.07f;
+  state = decide_demand(in, stable, state).next;
+  assert(state.regime_code == 2 && state.recovery_arm_ms == 121000U);
+
+  // One sensor step below the threshold keeps the arm; two steps drop it.
+  in.supply_c = in.supply_target_c - (stable.recovery_enter_c - kRecoveryArmHysteresisC);
+  in.now_ms = 131000U;
+  auto kept = decide_demand(in, stable, state);
+  assert(kept.next.regime_code == 2 && kept.next.recovery_arm_ms == 121000U);
+  // MAINTAIN caps stay off while armed (0.875 K would otherwise cap at 8).
+  assert(kept.demand == in.demand_max);
+  in.now_ms = 121000U + stable.recovery_confirm_ms;
+  in.supply_c = in.supply_target_c - 1.07f;
+  assert(decide_demand(in, stable, kept.next).next.regime_code == 1);
+  in.now_ms = 141000U;
+  in.supply_c = in.supply_target_c - (stable.recovery_enter_c - 2.0f * kRecoveryArmHysteresisC);
+  const auto dropped = decide_demand(in, stable, kept.next);
+  assert(dropped.next.regime_code == 2 && dropped.next.recovery_arm_ms == 0U && dropped.demand == 8);
+  // Not armed: one step below the threshold does not arm.
+  in.supply_c = in.supply_target_c - (stable.recovery_enter_c - kRecoveryArmHysteresisC);
+  assert(decide_demand(in, stable, active(2)).next.recovery_arm_ms == 0U);
+
+  // A large error still enters at once.
+  in.supply_c = in.supply_target_c - (stable.recovery_enter_c + stable.recovery_bypass_extra_c);
+  const auto bypass = decide_demand(in, stable, active(2));
+  assert(bypass.next.regime_code == 1 && bypass.recovery_entry == RECOVERY_ENTRY_BYPASS);
+  assert(decide_demand(in, stable, active(1)).recovery_entry == RECOVERY_ENTRY_NONE);
+
+  // Room above setpoint + trim start never arms.
+  in.supply_c = in.supply_target_c - 1.07f;
+  in.room_data_fresh = true;
+  in.room_c = in.room_setpoint_c + 1.0f;
+  assert(decide_demand(in, stable, active(2)).next.recovery_arm_ms == 0U);
+
+  // Timer survives millis() rollover.
+  in.room_data_fresh = false;
+  in.now_ms = UINT32_MAX - 1000U;
+  state = decide_demand(in, stable, active(2)).next;
+  in.now_ms = stable.recovery_confirm_ms - 1002U;
+  assert(decide_demand(in, stable, state).next.regime_code == 2);
+  in.now_ms = stable.recovery_confirm_ms;
+  assert(decide_demand(in, stable, state).next.regime_code == 1);
+
+  // Leaving the heat request clears the timer.
+  in.now_ms = 1000U;
+  state = decide_demand(in, stable, active(2)).next;
+  state.heat_request_active = false;
+  in.supply_c = in.supply_target_c + 0.5f;
+  assert(decide_demand(in, stable, state).next.recovery_arm_ms == 0U);
+}
 }  // namespace
 int main() {
   test_restart_matrix();
@@ -392,6 +479,7 @@ int main() {
   test_room_restart_gap();
   test_setpoint_raise_skips_off_lock();
   test_maintain_caps();
+  test_recovery_entry_needs_persistent_error();
   test_outside_filter_target_and_cadence_rollover();
   return 0;
 }

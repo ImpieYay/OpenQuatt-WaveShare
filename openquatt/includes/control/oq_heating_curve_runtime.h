@@ -79,7 +79,8 @@ class Runtime {
                                    id(oq_curve_off_since_ms),
                                    id(oq_curve_restart_inhibit_active),
                                    id(oq_curve_restart_blocked_by_room),
-                                   id(oq_curve_regime_code)};
+                                   id(oq_curve_regime_code),
+                                   id(oq_curve_recovery_arm_ms)};
     const bool compressor_active = id(hp1_last_applied_level) > 0
 #if OQ_TOPOLOGY_DUO
                                    || id(hp2_last_applied_level) > 0
@@ -95,6 +96,7 @@ class Runtime {
       previous.stop_arm_ms = 0;
       previous.off_since_ms = oq_curve::timestamp_ms(now_ms);
       previous.regime_code = 0;
+      previous.recovery_arm_ms = 0;
       this->setpoint_started_request_ = false;
     }
     const auto demand = oq_curve::decide_demand(
@@ -143,6 +145,7 @@ class Runtime {
     id(oq_curve_restart_inhibit_active) = demand.next.restart_inhibit_active;
     id(oq_curve_restart_blocked_by_room) = demand.next.restart_blocked_by_room;
     id(oq_curve_regime_code) = demand.next.regime_code;
+    id(oq_curve_recovery_arm_ms) = demand.next.recovery_arm_ms;
     id(oq_demand_curve) = demand.demand;
     if (!previous.heat_request_active && demand.next.heat_request_active &&
         intent.reason == oq_heat_intent::SETPOINT_RAISE)
@@ -534,7 +537,10 @@ class Runtime {
     const bool forced_capacity =
         this->duo_holds_.emergency.ready(static_cast<uint32_t>(std::max(1, tuning.dual_emergency_hold_min)) * 60000UL);
     // A boot-held owner can only serve at its fixed level. Keep the ordinary hold for its peer.
-    const bool regular_duo_needed = heat_phase ? owner_fixed && owner_capacity_w > 0.0f : !single_sufficient;
+    // While MAINTAIN confirms a RECOVERY entry its demand is uncapped; don't let that stage the peer.
+    const bool recovery_confirming = id(oq_curve_recovery_arm_ms) != 0;
+    const bool regular_duo_needed =
+        heat_phase ? owner_fixed && owner_capacity_w > 0.0f : !single_sufficient && !recovery_confirming;
     const bool dual_on = demand_active && best_duo.valid && !startup_grace && !demand_rundown &&
                          (dual_defrost || (!defrost_active && duo_better && floor_reached &&
                                            dispatch_u >= duo_enable_min_u && regular_duo_needed &&
@@ -693,10 +699,11 @@ class Runtime {
     this->intent_state_ = {};
     this->setpoint_started_request_ = false;
     id(oq_curve_fast_intent_code) = 0;
-    oq_curve::reset_control_state(
-        id(oq_curve_demand_continuous), id(oq_demand_curve), id(oq_curve_demand_pre_guardrail),
-        id(oq_curve_heat_request_active), id(oq_curve_stop_arm_ms), id(oq_curve_off_since_ms),
-        id(oq_curve_restart_inhibit_active), id(oq_curve_restart_blocked_by_room), id(oq_curve_regime_code));
+    oq_curve::reset_control_state(id(oq_curve_demand_continuous), id(oq_demand_curve),
+                                  id(oq_curve_demand_pre_guardrail), id(oq_curve_heat_request_active),
+                                  id(oq_curve_stop_arm_ms), id(oq_curve_off_since_ms),
+                                  id(oq_curve_restart_inhibit_active), id(oq_curve_restart_blocked_by_room),
+                                  id(oq_curve_regime_code), id(oq_curve_recovery_arm_ms));
   }
   void reset_outside_ema_() {
     oq_curve::reset_outside_ema_state(id(oq_curve_outside_ema_c), id(oq_curve_outside_ema_initialized),
@@ -743,6 +750,9 @@ class Runtime {
       else
         ESP_LOGI("quatt.heatcurve", "Warm-room restart block cleared");
     }
+    if (demand.recovery_entry != oq_curve::RECOVERY_ENTRY_NONE)
+      ESP_LOGI("quatt.heatcurve", "RECOVERY entered: %s",
+               demand.recovery_entry == oq_curve::RECOVERY_ENTRY_BYPASS ? "large supply error" : "error confirmed");
     if (demand.next.heat_request_active != previous.heat_request_active) {
       const char* reason = demand.next.heat_request_active
                                ? (demand.restart_reason == oq_curve::RESTART_SETPOINT_RAISE ? "setpoint raise"
