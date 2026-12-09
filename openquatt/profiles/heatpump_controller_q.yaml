@@ -69,6 +69,9 @@ packages:
       ot_secondary_present: "${ot_secondary_present}"
   oq_boiler_opentherm: !include ../oq_boiler_opentherm.yaml
   oq_q_local_sensors: !include heatpump_controller_q/local_sensors.yaml
+  # Chill link: Q only. On Waveshare the legacy 24 KiB NVS has no room for its ~75 entries.
+  oq_chill_coordination: !include ../oq_chill_coordination.yaml
+  oq_chill_transport: !include ../oq_chill_transport.yaml
 
 openquatt_usage_telemetry:
   max31865_sensor: water_supply_temp_pt1000
