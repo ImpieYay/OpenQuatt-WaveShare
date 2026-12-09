@@ -86,6 +86,8 @@ Praktisch merk je dan:
 - rustigere overgang naar uit;
 - minder vaak snel opnieuw starten.
 
+Zolang de warmtevraag actief is, blijft een draaiende warmtepomp minstens op de laagste stand, ook als de aanvoer iets boven het doel komt. Hij stopt pas via een stopvoorwaarde: de aanvoer ruim boven het doel met een warme kamer, de kamer op setpoint bij weinig vraag, of de aanvoer 2 K of meer boven het doel, ook met een koude kamer. Na een stop volgt altijd een pauze van 5 / 8 / 10 minuten (Comfort / Balanced / Stable) voor een nieuwe start; alleen het hoger zetten van de thermostaat gaat daar direct doorheen. Een kamer die net onder het setpoint zakt, start pas 0,1 °C lager opnieuw, zodat één thermostaatstap niet steeds tussen stop en start wisselt.
+
 Ook hier blijft `Maximum water temperature` belangrijk als rem en beveiliging.
 
 ## Wat doet de kamer nog in deze modus?

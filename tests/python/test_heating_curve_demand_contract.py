@@ -12,5 +12,12 @@ class HeatingCurveDemandContractTest(unittest.TestCase):
         for old_inline in ("recovery_reenter_min_f", "above_stop_band", "restart_bypass_delta_c", "maintain_cap = demand_max"):
             self.assertNotIn(old_inline, YAML)
         self.assertLess(RUNTIME.index("id(oq_curve_oil_return_hold_until_ms) = oil_return.hold_until_ms"), RUNTIME.index("if (demand.valid)"))
+    def test_setpoint_raise_reaches_demand_logic(self) -> None:
+        self.assertIn("duo_running, intent.next.setpoint_raise_active", RUNTIME)
+    def test_hard_overshoot_stop_snapshot(self) -> None:
+        # A hard overshoot stop has no room condition and records the hard supply threshold.
+        self.assertIn("const bool hard_stop = demand.stop_reason == oq_curve::STOP_HARD_OVERSHOOT;", RUNTIME)
+        self.assertIn("stop_snapshot.room_stop_c = room_data_fresh && !hard_stop", RUNTIME)
+        self.assertIn(": hard_stop ? oq_curve::hard_overshoot_delta_c(stop_delta_c)", RUNTIME)
 if __name__ == "__main__":
     unittest.main()
