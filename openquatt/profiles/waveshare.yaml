@@ -17,6 +17,7 @@ substitutions:
 
 packages:
   oq_sensor_source_selects_no_opentherm: !include ../oq_sensor_source_selects_no_opentherm.yaml
+  oq_waveshare_weather_runtime: !include waveshare_weather_runtime.yaml
 
 psram:
   mode: octal

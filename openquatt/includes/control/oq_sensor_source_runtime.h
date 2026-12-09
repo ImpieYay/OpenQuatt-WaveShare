@@ -196,6 +196,7 @@ class Runtime {
       room.valid = room.valid && id(oq_mqtt_config).room_input_fresh_for_start(false, now_ms);
     if (setpoint_source == oq_input_source::Source::MQTT)
       setpoint.valid = setpoint.valid && id(oq_mqtt_config).room_input_fresh_for_start(true, now_ms);
+#if OQ_HARDWARE_HEATPUMP_CONTROLLER_Q
     if (room_source == oq_input_source::Source::OPENTHERM) {
       const auto receipt = id(oq_ot_slave_hub).master_room_temperature_receipt();
       room = oq_input_source::numeric_sample(ot_room_fresh && receipt.valid, receipt.received, receipt.value);
@@ -205,6 +206,7 @@ class Runtime {
       setpoint =
           oq_input_source::room_setpoint_sample(ot_setpoint_fresh && receipt.valid, receipt.received, receipt.value);
     }
+#endif
     if (room_source == oq_input_source::Source::CIC)
       room.valid =
           room.valid && oq_sources::current_receipt_matches(id(cic_component).room_temperature_receipt(), room.value);

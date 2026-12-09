@@ -1,0 +1,26 @@
+# ==============================================================================
+# OpenQuatt - Waveshare: weather component as a build dependency only
+# ==============================================================================
+# Dynamic tariffs (openquatt_energy_history) share the weather component's JSON
+# arena, HTTPS slot and manifest worker, so the component must be loaded. The
+# Q opt-in weather features stay off: no learning hook, no diagnostics, the
+# enable switch is internal and restores OFF, and no request runs without consent.
+external_components:
+  - source:
+      type: local
+      path: ${external_components_path}
+    components: [openquatt_weather]
+
+openquatt_weather:
+  id: oq_weather_experiment
+  location:
+    id: oq_weather_location
+    name: "Weather Location"
+    internal: true
+  clock: oq_time
+  enabled_switch:
+    id: oq_weather_experiment_enabled
+    name: "Weather Passive Experiment"
+    internal: true
+  pause_sensor: oq_runtime_polling_paused
+  web_auth: oq_web_auth_store
