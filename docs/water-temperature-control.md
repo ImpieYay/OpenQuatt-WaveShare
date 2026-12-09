@@ -198,6 +198,7 @@ Praktisch:
 
 - Bij een start vanuit stilstand krijgt de beschikbare warmtepomp met de minste draaiuren voorrang.
 - In `RECOVERY` kan de tweede pomp bijspringen als de eerste haar toegestane maximum bereikt, de begrensde PID-vraag minstens 95% van de maximale vraag bedraagt, het aanvoertekort aanhoudt en Duo volgens het prestatiemodel extra warmte kan leveren. Hoe groot en hoe lang het tekort moet zijn, hangt af van het stooklijnprofiel. Zodra beide pompen draaien, kan de PID hun volledige beschikbare vermogen vragen. Ontdooien zet de wachttijd voor het bijschakelen van een stilstaande pomp terug op nul.
+- Van `MAINTAIN` naar `RECOVERY` gaat de regeling pas als het aanvoertekort blijft staan: 90 s bij Comfort, 180 s bij Balanced en 300 s bij Stable. Is het tekort groot (0,75 / 1,0 / 1,25 K boven de instapdrempel), dan gaat dat direct. Zo veroorzaakt een compressorstand die het doel net niet haalt geen lus van op- en afschakelen. Tijdens die wachttijd start de tweede pomp niet via de gewone opschakelroute.
 - In `MAINTAIN` kan de PID-vraag beide pompen rond het aanvoerdoel laten draaien. Daalt de vraag voldoende en volstaat één pomp, dan moduleert Duo eerst terug. Daarna volgt de ingestelde wachttijd en blijft de beschikbare pomp met de minste draaiuren draaien.
 
 De gewone opschakelroute vraagt minstens 80% van de maximale vraag in
