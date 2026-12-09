@@ -186,9 +186,15 @@ is input voor supervisory, geen directe ketel- of HP-write.
    proceswaarde/doelwaarde leidt tot nulvraag en reset van de integrator.
 4. De demandlogica bepaalt warmte-intentie, fase en herstartvrijgave. `HEAT`,
    `COAST` en `OFF` zijn geen Control Modes; `RECOVERY` en `MAINTAIN` beschrijven
-   het fijnere regelgedrag. Rond het doel hoeft de vraag niet direct nul te worden.
-   Een waterzijdige stop kan een profielgebonden herstartblokkade activeren;
-   kamerwarmte heeft een eigen stop-/hervatvoorwaarde.
+   het fijnere regelgedrag. Rond het doel hoeft de vraag niet direct nul te worden:
+   zolang de warmte-intentie actief is, houdt `MAINTAIN` minstens de laagste
+   vraagstap vast. Een unit stopt dus alleen via een bevestigde stopregel: de
+   waterstop (met warme kamer), de low-load-release of de harde overshoot-stop
+   (aanvoer ≥ doel + 2 K, ook met koude kamer, na 90 s bevestiging). Na elke stop
+   geldt de profielgebonden herstartblokkade, ook voor kamervraag en diepe
+   onderschrijding; alleen een verse setpointverhoging gaat er direct doorheen.
+   Kamervraag herstart pas 0,1 K onder het hervatpunt, zodat één thermostaatstap
+   niet tussen stop en herstart wisselt.
 5. De dispatcher kiest frequentietoegestane levels met het actuele
    vermogensmodel. Bij Duo wordt eerst één HP benut; de tweede volgt pas als
    single-capaciteit en aanvoerafwijking dat onder de hysterese rechtvaardigen.
@@ -281,6 +287,7 @@ ketelvrijgave. Zie [de keten van ketelopdracht tot uitgang](system-overview.md#8
 | Vraag hoger dan afgifte | Water-/stroomlimiet, toegestane frequenties, HP-beschikbaarheid en voorspelde capaciteit. |
 | Setpoint bereikt, HP blijft draaien | Modelvraag, comfort memory, kamerherstel, langer doorverwarmen en minimumlooptijd. |
 | Aanvoer boven doel, HP blijft kort draaien | Curvefase, stopbevestiging, minimale looptijd en harde guards afzonderlijk. |
+| Aanvoer boven doel, HP blijft op laagste stand draaien | Kamer onder setpoint houdt `MAINTAIN` op de ondergrens tot een stopregel bevestigt; boven doel + 2 K volgt de harde overshoot-stop. |
 
 Gebruik de [beslislog](control-replay-firmware.md) voor reden en overgang; een
 actuele waarde verklaart niet altijd een eerder genomen stopbesluit.

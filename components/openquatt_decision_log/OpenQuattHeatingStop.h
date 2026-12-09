@@ -99,8 +99,9 @@ inline uint8_t reason_for_stop(const CauseInput& in) {
 
 inline uint8_t curve_demand_reason(bool valid, uint8_t stop_reason) {
   if (!valid) return REASON_HEATING_INPUT_INVALID;
-  // oq_curve::STOP_NORMAL = 1; STOP_LOW_LOAD = 2. STOP_NONE proves no stop cause.
-  return stop_reason == 1 ? REASON_CURVE_WATER_STOP : stop_reason == 2 ? REASON_CURVE_LOW_LOAD : 0;
+  // oq_curve::STOP_NORMAL = 1; STOP_LOW_LOAD = 2; STOP_HARD_OVERSHOOT = 3 (a water stop whose
+  // supply threshold the snapshot records). STOP_NONE proves no stop cause.
+  return stop_reason == 1 || stop_reason == 3 ? REASON_CURVE_WATER_STOP : stop_reason == 2 ? REASON_CURVE_LOW_LOAD : 0;
 }
 
 inline uint8_t curve_single_reason(bool confirmed_regular_stop, bool duo_available) {
