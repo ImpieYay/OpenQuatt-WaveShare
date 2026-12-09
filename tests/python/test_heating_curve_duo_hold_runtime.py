@@ -38,6 +38,7 @@ class HeatingCurveDuoHoldRuntimeTest(unittest.TestCase):
 struct Number { float state=1; } oq_dual_hp_enable_hold_min, oq_dual_hp_disable_hold_min;
 bool oq_dual_hp_enabled=false;
 int oq_control_mode_code=2;
+uint32_t oq_curve_recovery_arm_ms=0;
 float oq_dual_hp_enable_hold_elapsed_accum_min=0;
 float oq_dual_hp_disable_hold_elapsed_accum_min=0;
 float oq_dual_hp_emergency_hold_elapsed_accum_min=0;

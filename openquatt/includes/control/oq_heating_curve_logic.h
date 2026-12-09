@@ -12,6 +12,9 @@
 namespace oq_curve {
 
 inline constexpr int kMaintainOvershootDemandCap = 8;
+// An armed RECOVERY entry stays armed while the error is within one supply sensor step of the
+// threshold, so sensor flicker does not restart the confirm time.
+inline constexpr float kRecoveryArmHysteresisC = 0.125f;
 // Supply overshoot above target that stops heating even while the room asks for heat.
 inline constexpr float kMaintainHardOvershootC = 2.0f;
 // Confirmation time for the low-load release and the hard overshoot stop.
@@ -31,6 +34,10 @@ struct ControlProfileTuning {
   uint32_t off_reentry_min_ms = 480000UL;
   float recovery_enter_c = 0.75f;
   float recovery_exit_c = 0.25f;
+  // MAINTAIN only switches to RECOVERY once the error has stayed above recovery_enter_c this long,
+  // unless the error is at least recovery_enter_c + recovery_bypass_extra_c.
+  uint32_t recovery_confirm_ms = 180000UL;
+  float recovery_bypass_extra_c = 1.00f;
   float outside_tau_s = 1800.0f;
   float trim_start_c = 0.10f;
   float trim_gain = 1.50f;
@@ -59,6 +66,12 @@ struct RestartDecision {
   RestartReason reason = RESTART_NONE;
 };
 
+enum RecoveryEntry : uint8_t {
+  RECOVERY_ENTRY_NONE = 0,
+  RECOVERY_ENTRY_CONFIRMED = 1,
+  RECOVERY_ENTRY_BYPASS = 2,
+};
+
 enum StopReason : uint8_t {
   STOP_NONE = 0,
   STOP_NORMAL = 1,
@@ -76,6 +89,7 @@ struct DemandState {
   bool restart_inhibit_active = false;
   bool restart_blocked_by_room = false;
   int regime_code = 0;
+  uint32_t recovery_arm_ms = 0;
 };
 struct DemandInput {
   uint32_t now_ms = 0;
@@ -96,6 +110,7 @@ struct DemandDecision {
   bool valid = false;
   StopReason stop_reason = STOP_NONE;
   RestartReason restart_reason = RESTART_NONE;
+  RecoveryEntry recovery_entry = RECOVERY_ENTRY_NONE;
 };
 
 struct DispatchCandidate {
@@ -144,6 +159,8 @@ inline ControlProfileTuning control_profile(const std::string& profile_option) {
     tuning.off_reentry_min_ms = 300000UL;
     tuning.recovery_enter_c = 0.55f;
     tuning.recovery_exit_c = 0.15f;
+    tuning.recovery_confirm_ms = 90000UL;
+    tuning.recovery_bypass_extra_c = 0.75f;
     tuning.outside_tau_s = 900.0f;
     tuning.trim_start_c = 0.05f;
     tuning.trim_gain = 2.00f;
@@ -165,6 +182,8 @@ inline ControlProfileTuning control_profile(const std::string& profile_option) {
     tuning.off_reentry_min_ms = 600000UL;
     tuning.recovery_enter_c = 1.00f;
     tuning.recovery_exit_c = 0.35f;
+    tuning.recovery_confirm_ms = 300000UL;
+    tuning.recovery_bypass_extra_c = 1.25f;
     tuning.outside_tau_s = 3600.0f;
     tuning.trim_start_c = 0.15f;
     tuning.trim_gain = 1.00f;
@@ -320,6 +339,7 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
                                  requested_tuning.recovery_exit_c,     requested_tuning.trim_start_c};
   bool tuning_valid = true;
   for (float value : tuning_values) tuning_valid = tuning_valid && isfinite(value);
+  tuning_valid = tuning_valid && isfinite(requested_tuning.recovery_bypass_extra_c);
   if (in.demand_max <= 0 || !isfinite(in.pid_output) || !isfinite(in.supply_target_c) || !isfinite(in.supply_c) ||
       !tuning_valid) {
     return out;
@@ -391,6 +411,7 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
   if (!out.next.heat_request_active) {
     demand = 0;
     out.next.regime_code = 0;
+    out.next.recovery_arm_ms = 0;
   } else {
     out.next.restart_inhibit_active = false;
     out.next.restart_blocked_by_room = false;
@@ -399,17 +420,33 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
     const float supply_error_c = in.supply_target_c - in.supply_c;
     int regime = out.next.regime_code;
     if (regime != 1 && regime != 2) regime = supply_error_c >= tuning.recovery_enter_c ? 1 : 2;
+    // A single level that cannot quite hold the target lets the supply sag just past recovery_enter_c.
+    // Entering RECOVERY on that brief dip ramps fast, overshoots and drops back to the lowest level,
+    // which loops every few minutes. Require the error to persist unless it is clearly large.
+    const bool armed = out.next.recovery_arm_ms != 0;
+    const float arm_threshold_c = tuning.recovery_enter_c - (armed ? kRecoveryArmHysteresisC : 0.0f);
+    const bool recovery_wanted = regime == 2 && !in.oil_return_mask_active && supply_error_c >= arm_threshold_c &&
+                                 demand >= 8 && (!room_valid || in.room_c <= in.room_setpoint_c + tuning.trim_start_c);
     if (regime == 1 && supply_error_c <= tuning.recovery_exit_c) {
       regime = 2;
-    } else if (regime == 2 && !in.oil_return_mask_active && supply_error_c >= tuning.recovery_enter_c && demand >= 8 &&
-               (!room_valid || in.room_c <= in.room_setpoint_c + tuning.trim_start_c)) {
-      regime = 1;
+    } else if (recovery_wanted) {
+      const bool deep_error = supply_error_c >= tuning.recovery_enter_c + tuning.recovery_bypass_extra_c;
+      if (!armed) out.next.recovery_arm_ms = timestamp_ms(in.now_ms);
+      if (deep_error) {
+        regime = 1;
+        out.recovery_entry = RECOVERY_ENTRY_BYPASS;
+      } else if (static_cast<uint32_t>(in.now_ms - out.next.recovery_arm_ms) >= tuning.recovery_confirm_ms) {
+        regime = 1;
+        out.recovery_entry = RECOVERY_ENTRY_CONFIRMED;
+      }
     }
+    if (!recovery_wanted || regime != 2) out.next.recovery_arm_ms = 0;
     out.next.regime_code = regime;
     if (regime == 1) {
       // The single ramp floor would feed applied Duo power back into its PID request.
       if (!in.duo_running) demand = std::max(demand, std::min(in.demand_max, std::max(2, in.applied_total_level + 1)));
-    } else {
+    } else if (out.next.recovery_arm_ms == 0) {
+      // While a RECOVERY entry is being confirmed the caps stay off, as they were when entry was immediate.
       static constexpr float thresholds[] = {0.00f, 0.10f, 0.20f, 0.35f, 0.50f, 0.70f, 0.90f};
       static constexpr int caps[] = {1, 2, 3, 4, 5, 6, kMaintainOvershootDemandCap};
       // Let PID sustain an active Duo through small crossings of the setpoint.
@@ -445,7 +482,8 @@ inline bool maintain_floor_holds(const DemandDecision& decision, float pid_outpu
 
 inline void reset_control_state(float& demand_continuous, int& demand_curve, int& demand_pre_guardrail,
                                 bool& heat_request_active, uint32_t& stop_arm_ms, uint32_t& off_since_ms,
-                                bool& restart_inhibit_active, bool& restart_blocked_by_room, int& regime_code) {
+                                bool& restart_inhibit_active, bool& restart_blocked_by_room, int& regime_code,
+                                uint32_t& recovery_arm_ms) {
   demand_continuous = NAN;
   demand_curve = 0;
   demand_pre_guardrail = 0;
@@ -455,6 +493,7 @@ inline void reset_control_state(float& demand_continuous, int& demand_curve, int
   restart_inhibit_active = false;
   restart_blocked_by_room = false;
   regime_code = 0;
+  recovery_arm_ms = 0;
 }
 
 inline void reset_outside_ema_state(float& outside_ema_c, bool& outside_ema_initialized,

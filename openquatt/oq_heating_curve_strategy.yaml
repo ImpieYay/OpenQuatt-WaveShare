@@ -50,6 +50,12 @@ globals:
     restore_value: false
     initial_value: '0'
 
+  # Timestamp when the MAINTAIN -> RECOVERY condition was first met (recovery entry confirm).
+  - id: oq_curve_recovery_arm_ms
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
   # Timestamp when curve phase entered OFF (for restart inhibit timing).
   - id: oq_curve_off_since_ms
     type: uint32_t
