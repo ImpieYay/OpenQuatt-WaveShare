@@ -549,6 +549,72 @@ inline DemandDecision decide_demand(const DemandInput& in, const ControlProfileT
   return out;
 }
 
+// A running single unit holds its level from target until it is kNearTargetHoldBandC above it.
+// Up to kNearTargetShedBandC above target it sheds at most one level per kNearTargetShedHoldMs, so the
+// supply can show the effect of a step before the next one; further above, the profile down hold
+// applies. More than kNearTargetClimbErrorC below target it asks one level more; the profile up hold
+// paces that climb.
+inline constexpr float kNearTargetHoldBandC = 0.2f;
+inline constexpr float kNearTargetShedBandC = 0.5f;
+inline constexpr float kNearTargetClimbErrorC = 0.3f;
+inline constexpr uint32_t kNearTargetShedHoldMs = 90000UL;
+
+struct NearTargetHoldInput {
+  int requested_level = 0;           // level the dispatch picked for the running unit
+  int applied_level = 0;             // level that unit runs at now
+  bool applied_level_valid = false;  // the applied level is still allowed and has a power model
+  bool next_level_valid = false;     // one level above the applied level is allowed and has a power model
+  float supply_error_c = NAN;        // target minus supply
+  bool power_limited = false;        // the supervisory power limiter caps demand
+  bool fixed_level = false;
+  bool defrost = false;  // no climb while a defrost pulls the supply down
+  bool allowed = false;  // near_target_hold_allowed()
+  uint32_t since_level_change_ms = UINT32_MAX;
+};
+
+// Time since a change stamped at last_change_ms; a zero stamp means no change since boot.
+inline uint32_t since_change_ms(uint32_t now_ms, uint32_t last_change_ms) {
+  return last_change_ms == 0 ? UINT32_MAX : static_cast<uint32_t>(now_ms - last_change_ms);
+}
+
+// RECOVERY ramps on its own rules, so the hold only acts in MAINTAIN. With a lagging supply sensor
+// RECOVERY climbs past the level that holds the target; holding that level after RECOVERY until the
+// sensor shows the overshoot ran into the hard-overshoot stop. After RECOVERY the hold therefore waits
+// until the unit has shed back to one level above where RECOVERY began. A RECOVERY that starts
+// before that shed takes its own entry level: after a deep start a unit that needs a high level
+// never sheds back to the first entry level, and keeping it would switch the hold off for good.
+struct NearTargetRecoveryState {
+  int last_regime_code = 0;
+  int entry_level = 0;   // applied level when RECOVERY began
+  int shed_ceiling = 0;  // 0: no shed pending
+};
+
+inline bool near_target_hold_allowed(NearTargetRecoveryState& state, int regime_code, int applied_level) {
+  if (regime_code == 1 && state.last_regime_code != 1) state.entry_level = applied_level;
+  if (regime_code != 1 && state.last_regime_code == 1) state.shed_ceiling = state.entry_level + 1;
+  state.last_regime_code = regime_code;
+  if (state.shed_ceiling > 0 && applied_level <= state.shed_ceiling) state.shed_ceiling = 0;
+  return regime_code == 2 && state.shed_ceiling == 0;
+}
+
+// The MAINTAIN caps shed demand near target as if the house load were small there. When one level
+// cannot hold the target, that sheds below target, the supply sags into RECOVERY and the level saws
+// up and down. Holding the level stops that saw; the slow climb keeps a held level from settling far
+// below target. Shedding faster than the supply responds overshoots the shed, so near target it is slow.
+inline int hold_level_near_target(const NearTargetHoldInput& in) {
+  if (!in.allowed || in.requested_level <= 0 || in.applied_level <= 0 || !in.applied_level_valid || in.fixed_level ||
+      in.power_limited || !isfinite(in.supply_error_c))
+    return in.requested_level;
+  if (in.requested_level < in.applied_level) {
+    const bool hold = in.supply_error_c > -kNearTargetHoldBandC ||
+                      (in.supply_error_c > -kNearTargetShedBandC && in.since_level_change_ms < kNearTargetShedHoldMs);
+    if (!hold) return in.requested_level;
+  }
+  const bool climb = in.requested_level <= in.applied_level && in.supply_error_c > kNearTargetClimbErrorC &&
+                     in.next_level_valid && !in.defrost;
+  return climb ? in.applied_level + 1 : std::max(in.requested_level, in.applied_level);
+}
+
 // True while the MAINTAIN floor keeps the request above what the PID asks for.
 inline bool maintain_floor_holds(const DemandDecision& decision, float pid_output, int demand_max) {
   return decision.valid && decision.next.heat_request_active && decision.next.regime_code == 2 && demand_max > 0 &&

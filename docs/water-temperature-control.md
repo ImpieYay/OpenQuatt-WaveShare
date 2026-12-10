@@ -88,6 +88,8 @@ Praktisch merk je dan:
 
 Zolang de warmtevraag actief is, blijft een draaiende warmtepomp minstens op de laagste stand, ook als de aanvoer iets boven het doel komt. Hij stopt pas via een stopvoorwaarde: de aanvoer ruim boven het doel met een warme kamer, de kamer op setpoint bij weinig vraag, of de aanvoer 2 K of meer boven het doel, ook met een koude kamer. Na een stop volgt altijd een pauze van 5 / 8 / 10 minuten (Comfort / Balanced / Stable) voor een nieuwe start, gerekend vanaf het moment dat de compressor stopt; alleen het hoger zetten van de thermostaat gaat daar direct doorheen. Zet je de thermostaat hoger terwijl de warmtepomp na een stop nog zijn minimale looptijd afmaakt, dan wacht ook die verhoging de pauze af. Een kamer die net onder het setpoint zakt, start pas 0,1 °C lager opnieuw, zodat één thermostaatstap niet steeds tussen stop en start wisselt.
 
+Draait één warmtepomp alleen in `MAINTAIN`, dan schakelt hij niet terug zolang de aanvoer onder het doel ligt of hooguit 0,2 K erboven. Zo zakt de aanvoer niet opnieuw weg naar `RECOVERY` wanneer één stand het doel net niet haalt. Blijft de aanvoer meer dan 0,3 K onder het doel, dan schakelt hij één stand op, in het tempo van de opschakelwachttijd van het profiel. Tot 0,5 K boven het doel schakelt hij hoogstens één stand per 90 s terug, zodat ook een tragere aanvoersensor de vorige stap eerst ziet; verder erboven geldt de terugschakelwachttijd van het profiel. In `RECOVERY` geldt dit niet. Na `RECOVERY` begint het vasthouden pas weer als de pomp is teruggeschakeld tot één stand boven de stand waarop `RECOVERY` begon; met een trage aanvoersensor kan `RECOVERY` namelijk te ver opschakelen. Vermogensbegrenzing gaat voor, ook de veilige terugvalbegrenzing als de vermogensmeting ongeldig is; dan geldt dit dus niet. Ook een vaste opstartstand en een stand die niet (meer) is toegestaan gaan voor, en tijdens ontdooien schakelt hij niet op. Bij Duo geldt dit alleen zolang de tweede pomp stilstaat.
+
 Ook hier blijft `Maximum water temperature` belangrijk als rem en beveiliging.
 
 ## Wat doet de kamer nog in deze modus?
@@ -188,7 +190,7 @@ Bij `Single` is het gedrag vrij rechtlijnig:
 
 - stooklijn bepaalt het doel;
 - PID stuurt de aanvoer;
-- de compressor volgt die vraag binnen de normale beveiligingen.
+- de compressor volgt die vraag binnen de normale beveiligingen; rond het aanvoerdoel houdt hij zijn stand vast (zie [Begrenzing en laaglastgedrag](#4-begrenzing-en-laaglastgedrag-houden-het-rustig)).
 
 ### Duo
 
@@ -198,7 +200,7 @@ Praktisch:
 
 - Bij een start vanuit stilstand krijgt de beschikbare warmtepomp met de minste draaiuren voorrang.
 - In `RECOVERY` kan de tweede pomp bijspringen als de eerste haar toegestane maximum bereikt, de begrensde PID-vraag minstens 95% van de maximale vraag bedraagt, het aanvoertekort aanhoudt en Duo volgens het prestatiemodel extra warmte kan leveren. Hoe groot en hoe lang het tekort moet zijn, hangt af van het stooklijnprofiel. Zodra beide pompen draaien, kan de PID hun volledige beschikbare vermogen vragen. Ontdooien zet de wachttijd voor het bijschakelen van een stilstaande pomp terug op nul.
-- Van `MAINTAIN` naar `RECOVERY` gaat de regeling pas als het aanvoertekort blijft staan: 90 s bij Comfort, 180 s bij Balanced en 300 s bij Stable. Is het tekort groot (0,75 / 1,0 / 1,25 K boven de instapdrempel), dan gaat dat direct. Zo veroorzaakt een compressorstand die het doel net niet haalt geen lus van op- en afschakelen. Tijdens die wachttijd start de tweede pomp niet via de gewone opschakelroute.
+- Van `MAINTAIN` naar `RECOVERY` gaat de regeling pas als het aanvoertekort blijft staan: 90 s bij Comfort, 180 s bij Balanced en 300 s bij Stable. Is het tekort groot (0,75 / 1,0 / 1,25 K boven de instapdrempel), dan gaat dat direct. Zo gaat een compressorstand die het doel net niet haalt niet bij elke korte dip naar `RECOVERY`. Tijdens die wachttijd start de tweede pomp niet via de gewone opschakelroute.
 - In `MAINTAIN` kan de PID-vraag beide pompen rond het aanvoerdoel laten draaien. Daalt de vraag voldoende en volstaat één pomp, dan moduleert Duo eerst terug. Daarna volgt de ingestelde wachttijd en blijft de beschikbare pomp met de minste draaiuren draaien.
 
 De gewone opschakelroute vraagt minstens 80% van de maximale vraag in

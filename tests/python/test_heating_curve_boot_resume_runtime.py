@@ -537,6 +537,81 @@ int main() {
     assert(physical[0]==0 && physical[1]==1 && starts[0]==0 && starts[1]==0);
   }
 #endif
+  // Near-target hold wiring: HP1 runs alone in MAINTAIN, the PID asks for the lowest level.
+  {
+    reset(true); oq_incident_manager.boot[0]={}; CurveRuntime curve;
+    oq_curve_regime_code=2; oq_demand_raw=1; oq_curve_demand_continuous=1;
+    hp1_last_level_change_ms=clock_ms-600000;
+    const auto dispatch=[&](int applied,float supply_c) {  // HP1 level; HP2 stays idle unless it already runs
+      hp1_last_applied_level=physical[0]=applied;
+      oq_system_supply_temp.state=supply_c;
+      oq_curve_request_last_loop_ms=0; ++clock_ms; curve.dispatch_tick({});
+      return oq_curve_dispatch_hp1_level;
+    };
+    assert(dispatch(2,40.0f)==2);  // at target: held
+    assert(dispatch(2,40.6f)==1);  // well above target: sheds
+    assert(dispatch(1,39.4f)==2);  // well below target: climbs
+    oq_power_cap_f=19;             // the power limiter overrides both
+    assert(dispatch(2,40.0f)==1 && dispatch(1,39.4f)==1);
+    oq_power_cap_f=20;
+#if OQ_TOPOLOGY_DUO
+    oq_sources::hp1.defrost.observe(1,clock_ms,true);
+#else
+    hp1_defrost.state=1;
+#endif
+    assert(dispatch(1,39.4f)==1);  // no climb during a defrost
+#if OQ_TOPOLOGY_DUO
+    oq_sources::hp1={};
+#else
+    hp1_defrost.state=0;
+#endif
+    oq_curve_regime_code=1;        // RECOVERY dispatches on its own
+    assert(dispatch(0,39.4f)==1 && dispatch(2,40.0f)==1);
+    oq_curve_regime_code=2;        // after a RECOVERY from a stop, no hold until back at the lowest level
+    assert(dispatch(2,40.0f)==1 && dispatch(1,40.0f)==1 && dispatch(2,40.0f)==2);
+    // Just above target a shed waits 90 s after the last level change.
+    hp1_last_level_change_ms=clock_ms-30000;
+    assert(dispatch(2,40.3f)==2);
+    hp1_last_level_change_ms=clock_ms-100000;
+    assert(dispatch(2,40.3f)==1);
+    hp1_last_level_change_ms=clock_ms-600000;
+    assert(dispatch(2,39.4f)==2);  // no climb past the highest level
+    // A request reset forgets a pending RECOVERY shed.
+    oq_curve_regime_code=1; assert(dispatch(0,39.4f)==1);
+    curve.reset_request_(0); oq_curve_regime_code=2;
+    assert(dispatch(2,40.0f)==2);
+#if OQ_TOPOLOGY_DUO
+    // A Duo hand-back picks the remaining unit's level afresh.
+    hp2_last_applied_level=physical[1]=1;
+    assert(dispatch(2,40.0f)==1);
+#endif
+    oq_system_supply_temp.state=39;
+  }
+  // A boot-held unit serves only its fixed level: no climb below target.
+  {
+    reset(true); CurveRuntime curve;
+    oq_curve_regime_code=2; oq_demand_raw=1; oq_curve_demand_continuous=1;
+    hp1_last_applied_level=1; hp1_last_level_change_ms=clock_ms-600000;
+    oq_system_supply_temp.state=39.4f;
+    curve.dispatch_tick({});
+    assert(oq_curve_dispatch_hp1_level==1);
+    oq_system_supply_temp.state=39;
+  }
+#if OQ_TOPOLOGY_DUO
+  // With HP2 as the single owner the shed waits on HP2's own level change.
+  {
+    reset(false); oq_incident_manager.boot[1]={}; CurveRuntime curve;
+    oq_curve_regime_code=2; oq_demand_raw=1; oq_curve_demand_continuous=1;
+    hp2_last_applied_level=physical[1]=2; oq_system_supply_temp.state=40.3f;
+    hp1_last_level_change_ms=clock_ms-600000; hp2_last_level_change_ms=clock_ms-30000;
+    curve.dispatch_tick({});
+    assert(oq_curve_dispatch_hp1_level==0 && oq_curve_dispatch_hp2_level==2);
+    hp1_last_level_change_ms=clock_ms-30000; hp2_last_level_change_ms=clock_ms-600000;
+    oq_curve_request_last_loop_ms=0; ++clock_ms; curve.dispatch_tick({});
+    assert(oq_curve_dispatch_hp1_level==0 && oq_curve_dispatch_hp2_level==1);
+    oq_system_supply_temp.state=39;
+  }
+#endif
   puts("PASS production curve boot acquisition/adoption and actuator lifecycle");
 }
 '''
@@ -553,9 +628,9 @@ class HeatingCurveBootResumeRuntimeTest(unittest.TestCase):
         if re.search(r"  void reset_dual_holds_\(", curve):
             methods.append("reset_dual_holds_")
         members = re.findall(
-            r"^  (?:bool|int|oq_curve::DuoHoldState) "
+            r"^  (?:bool|int|oq_curve::DuoHoldState|oq_curve::NearTargetRecoveryState) "
             r"(?:dispatch_snapshot_initialized_|last_dispatch_demand_|last_hp1_available_|"
-            r"last_hp2_available_|previous_capped_demand_|duo_holds_)[^;\n]*;", curve, re.M)
+            r"last_hp2_available_|previous_capped_demand_|duo_holds_|near_target_recovery_)[^;\n]*;", curve, re.M)
         self.assertGreaterEqual(len(members), 5, "Production dispatch members not found")
         harness = HARNESS.replace("// CURVE_FIELDS", "\n".join(members))
         hold_support = ""

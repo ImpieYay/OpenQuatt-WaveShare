@@ -350,6 +350,10 @@ class Runtime {
     id(oq_demand_filtered) = raw;
     id(oq_heating_demand_filtered) = raw;
     const int capped = std::min(raw, std::max(0, std::min(config.demand_max_f, static_cast<int>(id(oq_power_cap_f)))));
+    const bool power_limited = static_cast<int>(id(oq_power_cap_f)) < config.demand_max_f;
+    const bool near_target_hold =
+        oq_curve::near_target_hold_allowed(this->near_target_recovery_, id(oq_curve_regime_code),
+                                           hp1_candidate.previous_applied_level + hp2_candidate.previous_applied_level);
 
 #if OQ_TOPOLOGY_DUO
     const bool lead_is_hp1 = oq_hp_operation::prefer_hp1(id(hp1_minutes) <= id(hp2_minutes));
@@ -601,6 +605,19 @@ class Runtime {
       owner = single_owner;
       hp1_level = best_single.valid ? best_single.hp1_level : 0;
       hp2_level = best_single.valid ? best_single.hp2_level : 0;
+      // Only a unit that already runs alone keeps its level; a Duo hand-back picks its level afresh.
+      if (best_single.valid && (owner_hp1 ? previous_hp2 : previous_hp1) <= 0) {
+        int& owner_dispatch = owner_hp1 ? hp1_level : hp2_level;
+        const auto owner_level_valid = [&](int level) {
+          return level >= 1 && level <= owner_max &&
+                 candidate(owner_hp1 ? level : 0, owner_hp1 ? 0 : level, target_power_w).valid;
+        };
+        owner_dispatch = oq_curve::hold_level_near_target(
+            {owner_dispatch, owner_level, owner_level_valid(owner_level), owner_level_valid(owner_level + 1),
+             temperature_error_c, power_limited, owner_fixed, defrost_active, near_target_hold,
+             oq_curve::since_change_ms(now_ms,
+                                       owner_hp1 ? id(hp1_last_level_change_ms) : id(hp2_last_level_change_ms))});
+      }
       id(oq_curve_capacity_mode_code) = best_single.valid && (hp1_level > 0 || hp2_level > 0) ? 1 : 0;
       const bool regular_single_stop =
           both_applied && can_shed_duo &&
@@ -665,6 +682,17 @@ class Runtime {
         if (oq_curve::better_dispatch_candidate(item, best, hp1_candidate.previous_applied_level, 0)) best = item;
       }
       hp1_level = best.valid ? best.hp1_level : 0;
+      const int previous = hp1_candidate.previous_applied_level;
+      const float supply_c = id(oq_system_supply_temp).state;
+      const auto level_valid = [&](int level) {
+        return level >= 1 && level <= std::min(level_cap, frequency.automatic_level_limit(true, 2)) &&
+               std::isfinite(powers[level]);
+      };
+      hp1_level = oq_curve::hold_level_near_target(
+          {hp1_level, previous, level_valid(previous), level_valid(previous + 1),
+           std::isfinite(target_c) && std::isfinite(supply_c) ? target_c - supply_c : NAN, power_limited,
+           hp1_fixed_level > 0, id(hp1_4_way_valve).state || id(hp1_defrost).state, near_target_hold,
+           oq_curve::since_change_ms(now_ms, id(hp1_last_level_change_ms))});
       if (!model_available ||
           (hp1_fixed_level > 0 && (hp1_fixed_level > level_cap || !std::isfinite(powers[hp1_fixed_level]))))
         hp1_level =
@@ -729,6 +757,7 @@ class Runtime {
     this->dispatch_snapshot_initialized_ = false;
     this->previous_capped_demand_ = 0;
     this->duo_holds_ = {};
+    this->near_target_recovery_ = {};
     oq_curve::reset_request_state(id(oq_curve_request_last_loop_ms), id(oq_curve_request_total_level),
                                   id(oq_curve_request_owner_hp), id(oq_curve_dispatch_hp1_level),
                                   id(oq_curve_dispatch_hp2_level), id(oq_curve_capacity_mode_code));
@@ -797,6 +826,7 @@ class Runtime {
   bool last_hp2_available_{false};
   int previous_capped_demand_{0};
   oq_curve::DuoHoldState duo_holds_;
+  oq_curve::NearTargetRecoveryState near_target_recovery_;
 };
 
 inline Runtime& runtime() {

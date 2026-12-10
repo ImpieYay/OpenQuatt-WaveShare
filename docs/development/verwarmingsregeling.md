@@ -208,7 +208,14 @@ is input voor supervisory, geen directe ketel- of HP-write.
 5. De dispatcher kiest frequentietoegestane levels met het actuele
    vermogensmodel. Bij Duo wordt eerst één HP benut; de tweede volgt pas als
    single-capaciteit en aanvoerafwijking dat onder de hysterese rechtvaardigen.
-   Levelwijzigingen en topologiewissels worden begrensd.
+   Levelwijzigingen en topologiewissels worden begrensd. Een unit die alleen
+   draait, houdt in `MAINTAIN` haar stand van onder het doel tot 0,2 K erboven,
+   ook als de `MAINTAIN`-caps minder vragen; meer dan 0,3 K onder het doel vraagt
+   ze één stand meer (tempo: up-hold van het profiel, niet tijdens ontdooien). Tot
+   0,5 K boven het doel schakelt ze hoogstens één stand per 90 s terug. In
+   `RECOVERY` geldt dit niet; na `RECOVERY` pas weer vanaf één stand boven de stand
+   bij de instap. Vermogensbegrenzing (ook de terugvalcap bij een ongeldige
+   vermogensmeting), een vaste opstartstand en een niet-toegestane stand gaan voor.
 
 Interpolatievoorbeeld: tussen 35 °C aanvoer bij 0 °C buiten en 32,5 °C bij
 5 °C buiten ligt het basisdoel bij 2,5 °C op 33,75 °C. Een modifier van +1 K
@@ -297,6 +304,9 @@ ketelvrijgave. Zie [de keten van ketelopdracht tot uitgang](system-overview.md#8
 | Vraag hoger dan afgifte | Water-/stroomlimiet, toegestane frequenties, HP-beschikbaarheid en voorspelde capaciteit. |
 | Setpoint bereikt, HP blijft draaien | Modelvraag, comfort memory, kamerherstel, langer doorverwarmen en minimumlooptijd. |
 | Aanvoer boven doel, HP blijft kort draaien | Curvefase, stopbevestiging, minimale looptijd en harde guards afzonderlijk. |
+| HP schakelt niet terug hoewel de PID-vraag lager is | Eén unit draait alleen in `MAINTAIN` en de aanvoer ligt onder het doel of tot 0,2 K erboven (stand vasthouden); tot 0,5 K erboven één stand per 90 s terug. |
+| HP schakelt op terwijl de PID-vraag niet stijgt | Eén unit draait alleen in `MAINTAIN` en de aanvoer blijft meer dan 0,3 K onder het doel; ze schakelt één stand per up-hold op. |
+| Stand vasthouden werkt niet (oude zaagtand) | Vermogensbegrenzing actief, ook de terugvalcap bij ongeldige vermogensmeting (`Power cap demand` onder het maximum), of de unit schakelt na `RECOVERY` nog terug. |
 | Aanvoer boven doel, HP blijft op laagste stand draaien | Kamer onder setpoint houdt `MAINTAIN` op de ondergrens tot een stopvoorwaarde bevestigt; boven doel + 2 K volgt de harde overshoot-stop. |
 
 Gebruik de [beslislog](control-replay-firmware.md) voor reden en overgang; een
@@ -315,7 +325,8 @@ actuele waarde verklaart niet altijd een eerder genomen stopbesluit.
 - [Warmte-intentie](../../tests/host/heat_intent_logic_test.cpp),
   [Power House-vraag](../../tests/host/power_house/oq_power_house_demand_logic_test.cpp),
   [run extension](../../tests/host/power_house/oq_power_house_run_extension_logic_test.cpp),
-  [curveherstart](../../tests/host/heating_curve_restart_logic_test.cpp) en
+  [curveherstart](../../tests/host/heating_curve_restart_logic_test.cpp),
+  [stand vasthouden rond het aanvoerdoel](../../tests/host/heating_curve_below_target_hold_test.cpp) en
   [frequentiedispatch](../../tests/host/heating_frequency_dispatch_test.cpp).
 
 Code en YAML blijven de bron voor exacte grenzen en defaults. Hosttests bewijzen
