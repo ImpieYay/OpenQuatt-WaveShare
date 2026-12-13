@@ -35,6 +35,10 @@ code identifiers (`off_reentry_min_ms`, `RECOVERY`, …) stay as they are.
 | sensor noise | **meetruis** / *ruis* | sensorruis (0) | |
 | restart threshold/band | **herstartgrens** (32) | herstartband (0) | Beslislog column *Herstartgrens* |
 | dates | **2026-12-09** (ISO, 43×) | "9 dec" (0) | "9 december" only 4× |
+| gate (supervisory/curve gate) | **gate** | poort | gate 40 vs poort 10 (Dutch texts, code spans excluded; OQ-8 r4) |
+| restart state (what a reset clears) | **herstartstatus** | herstarttoestand (0) | 3 vs 0 (OQ-8 r4) |
+| cold start / cold loop | **koude start** | koude lus (0) | 29 vs 0 (OQ-8 r4) |
+| heat intent | **heat-intent** (keep English) | warmte-intentie (0) | 1 vs 0; the series drafts use `heat-intent` (OQ-8 r4) |
 
 ## English he keeps in Dutch text (no need to translate)
 
