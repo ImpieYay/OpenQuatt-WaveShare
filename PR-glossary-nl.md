@@ -8,6 +8,14 @@ issue/review comments, and the upstream `dev` docs (01f62c9). Counts are
 "maintainer PRs+comments / upstream docs". Use the **Use** column in PR text;
 code identifiers (`off_reentry_min_ms`, `RECOVERY`, …) stay as they are.
 
+**Confidence.** A term he used only once or a few times (≤3 uses in his
+Dutch texts, or a single source text) is low-confidence evidence: part of
+his recent text may be LLM-written, so a rare word shows what got written,
+not what he chose. Rows marked *(low)* are preferences: follow them when
+nothing better fits, but don't enforce them as findings or rewrite text
+over them. A 0-count "avoid" only counts as evidence when the "use" side
+is well attested.
+
 ## Core control terms
 
 | English concept | Use | Avoid | Evidence / example from his text |
@@ -36,9 +44,9 @@ code identifiers (`off_reentry_min_ms`, `RECOVERY`, …) stay as they are.
 | restart threshold/band | **herstartgrens** (32) | herstartband (0) | Beslislog column *Herstartgrens* |
 | dates | **2026-12-09** (ISO, 43×) | "9 dec" (0) | "9 december" only 4× |
 | gate (supervisory/curve gate) | **gate** | poort | gate 40 vs poort 10 (Dutch texts, code spans excluded; OQ-8 r4) |
-| restart state (what a reset clears) | **herstartstatus** | herstarttoestand (0) | 3 vs 0 (OQ-8 r4) |
+| restart state (what a reset clears) *(low)* | **herstartstatus** | herstarttoestand (0) | 3 vs 0 (OQ-8 r4) |
 | cold start / cold loop | **koude start** | koude lus (0) | 29 vs 0 (OQ-8 r4) |
-| heat intent | PR text: **heat-intent** (keep English); docs: **warmte-intentie** (his own term) | warmte-intentie in new PR text | PR/comment corpus: warmte-intentie 0, heat-intent 1; upstream docs: warmte-intentie in verwarmingsregeling.md step 4 (875e732e) and heating-strategy-development.md:55 (OQ-8 r5) |
+| heat intent *(low)* | PR text: **heat-intent** (keep English); docs: **warmte-intentie** (his own term) | warmte-intentie in new PR text | PR/comment corpus: warmte-intentie 0, heat-intent 1; upstream docs: warmte-intentie in verwarmingsregeling.md step 4 (875e732e) and heating-strategy-development.md:55 (OQ-8 r5) |
 
 ## English he keeps in Dutch text (no need to translate)
 
