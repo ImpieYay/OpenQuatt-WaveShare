@@ -38,7 +38,7 @@ code identifiers (`off_reentry_min_ms`, `RECOVERY`, …) stay as they are.
 | gate (supervisory/curve gate) | **gate** | poort | gate 40 vs poort 10 (Dutch texts, code spans excluded; OQ-8 r4) |
 | restart state (what a reset clears) | **herstartstatus** | herstarttoestand (0) | 3 vs 0 (OQ-8 r4) |
 | cold start / cold loop | **koude start** | koude lus (0) | 29 vs 0 (OQ-8 r4) |
-| heat intent | **heat-intent** (keep English) | warmte-intentie (0) | 1 vs 0; the series drafts use `heat-intent` (OQ-8 r4) |
+| heat intent | PR text: **heat-intent** (keep English); docs: **warmte-intentie** (his own term) | warmte-intentie in new PR text | PR/comment corpus: warmte-intentie 0, heat-intent 1; upstream docs: warmte-intentie in verwarmingsregeling.md step 4 (875e732e) and heating-strategy-development.md:55 (OQ-8 r5) |
 
 ## English he keeps in Dutch text (no need to translate)
 
