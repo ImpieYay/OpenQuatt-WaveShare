@@ -47,6 +47,10 @@ is well attested.
 | restart state (what a reset clears) *(low)* | **herstartstatus** | herstarttoestand (0) | 3 vs 0 (OQ-8 r4) |
 | cold start / cold loop | **koude start** | koude lus (0) | 29 vs 0 (OQ-8 r4) |
 | heat intent *(low)* | PR text: **heat-intent** (keep English); docs: **warmte-intentie** (his own term) | warmte-intentie in new PR text | PR/comment corpus: warmte-intentie 0, heat-intent 1; upstream docs: warmte-intentie in verwarmingsregeling.md step 4 (875e732e) and heating-strategy-development.md:55 (OQ-8 r5) |
+| power limit (`power_cap`), its safe fallback | **vermogensbegrenzing**; the fallback: *veilige terugvalbegrenzing*; "cap" alone stays fine | vermogenscap (1/0), terugvalcap (0/0) | vermogensbegrenzing 10/3 (OQ-5 r5) |
+| replay of logged data | **replay** | naspeling (0/0) | replay 51/20 (OQ-5 r5) |
+| standby *(low)* | **standby** | stand-by in new PR text (his docs uses stay: verwarmingsregeling.md CM0, instellingen.md) | 63/12 vs 6/4 (OQ-5 r5) |
+| consecutive levels | **opeenvolgende standen** | naburige standen (0/0) | opeenvolgende 23/1 (OQ-5 r5) |
 
 ## English he keeps in Dutch text (no need to translate)
 
